@@ -142,6 +142,199 @@ let cfg = null;
 let sess = null; // the current call (see startSession)
 let starting = false;
 
+// ------------------------------------------------------------------
+// The client field: type to search the CRM's clients and pick one, or keep a free name.
+// Without a CRM (not set up on the server, an older server, no network) it is a plain text field.
+// ------------------------------------------------------------------
+
+const CLIENTS_SHOWN = 40;
+const crm = {
+  clients: [], // [{ id, name, contact, phone }]
+  available: false,
+  picked: null, // the CRM client the call will belong to
+  why: "", // one quiet line under the field: why this client is selected
+  auto: false, // picked for the salesperson from the calendar, not by hand
+  loading: null,
+  loadedAt: 0,
+  matches: [],
+  active: -1,
+  open: false,
+};
+
+function meetingNote(client, meeting) {
+  const start = meeting && meeting.start ? new Date(meeting.start) : null;
+  const time = start && !Number.isNaN(start.getTime()) ? start.toLocaleTimeString("he-IL", { hour: "2-digit", minute: "2-digit" }) : "";
+  return time ? `לפי היומן: פגישה עם ${client.name} ב-${time}` : `לפי היומן: פגישה עם ${client.name} עכשיו`;
+}
+
+function renderClientNote() {
+  const input = $("client-name");
+  const note = $("client-note");
+  const text = input.value.trim();
+  let line = "";
+  if (crm.picked) line = crm.why || `לקוח מה-CRM${crm.picked.contact ? ` · איש קשר: ${crm.picked.contact}` : ""}`;
+  else if (text && crm.available && crm.clients.length) line = "השם הזה לא נבחר מה-CRM, אז השיחה לא תיקשר לכרטיס לקוח.";
+  note.textContent = line;
+  note.classList.toggle("hidden", !line);
+  $("client-clear").classList.toggle("hidden", !input.value);
+}
+
+function closeClientList() {
+  crm.open = false;
+  crm.active = -1;
+  $("client-list").classList.add("hidden");
+  const input = $("client-name");
+  input.setAttribute("aria-expanded", "false");
+  input.removeAttribute("aria-activedescendant");
+}
+
+function setActiveClient(i) {
+  crm.active = i;
+  const items = $("client-list").querySelectorAll("li[role=option]");
+  items.forEach((li, j) => {
+    li.classList.toggle("active", j === i);
+    li.setAttribute("aria-selected", j === i ? "true" : "false");
+  });
+  const input = $("client-name");
+  if (i >= 0 && items[i]) {
+    input.setAttribute("aria-activedescendant", items[i].id);
+    items[i].scrollIntoView({ block: "nearest" });
+  } else {
+    input.removeAttribute("aria-activedescendant");
+  }
+}
+
+/** Shows the clients that match what is typed (by company name or contact). `all` ignores the text. */
+function openClientList(all) {
+  const input = $("client-name");
+  const q = all ? "" : input.value.trim().toLowerCase();
+  const found = q
+    ? crm.clients.filter((c) => c.name.toLowerCase().includes(q) || (c.contact || "").toLowerCase().includes(q))
+    : crm.clients;
+  crm.matches = found.slice(0, CLIENTS_SHOWN);
+  const ul = $("client-list");
+  ul.innerHTML = "";
+  if (!crm.matches.length) return closeClientList();
+  crm.matches.forEach((c, i) => {
+    const li = document.createElement("li");
+    li.id = `client-opt-${i}`;
+    li.setAttribute("role", "option");
+    li.setAttribute("aria-selected", "false");
+    const name = document.createElement("div");
+    name.className = "c-name";
+    name.textContent = c.name;
+    li.append(name);
+    const sub = [c.contact, c.phone].filter(Boolean).join(" · ");
+    if (sub) {
+      const el = document.createElement("div");
+      el.className = "c-sub";
+      el.textContent = sub;
+      li.append(el);
+    }
+    li.addEventListener("mousedown", (e) => e.preventDefault()); // keep the focus in the field
+    li.addEventListener("click", () => pickClient(c, ""));
+    ul.append(li);
+  });
+  if (found.length > crm.matches.length) {
+    const li = document.createElement("li");
+    li.className = "more";
+    li.textContent = `ועוד ${found.length - crm.matches.length}. הקלד כדי לצמצם.`;
+    ul.append(li);
+  }
+  crm.open = true;
+  ul.classList.remove("hidden");
+  input.setAttribute("aria-expanded", "true");
+  // While typing, the first match is ready for Enter; an untouched list waits for the arrows.
+  setActiveClient(q ? 0 : -1);
+}
+
+function pickClient(client, why, auto = false) {
+  crm.picked = client;
+  crm.why = why;
+  crm.auto = auto;
+  $("client-name").value = client.name;
+  closeClientList();
+  renderClientNote();
+}
+
+function clearClient() {
+  crm.picked = null;
+  crm.why = "";
+  crm.auto = false;
+  $("client-name").value = "";
+  closeClientList();
+  renderClientNote();
+}
+
+/** Fetches the CRM's clients and the client the calendar says we are meeting now. Never throws. */
+function loadClients() {
+  if (crm.loading) return crm.loading;
+  crm.loading = (async () => {
+    try {
+      const conf = await live.getConfig();
+      if (!conf.serverUrl) return;
+      const email = String(conf.salesEmail || "").trim();
+      const data = await live.api("GET", `/api/crm/clients?salesEmail=${encodeURIComponent(email)}`, undefined, 9000);
+      crm.available = !!data.available;
+      crm.clients = Array.isArray(data.clients) ? data.clients.filter((c) => c && c.id && c.name) : [];
+      crm.loadedAt = Date.now();
+      // The calendar's client goes in only while the field is still the app's to fill:
+      // empty, or holding an earlier suggestion the salesperson has not touched.
+      const untouched = !$("client-name").value.trim() || (crm.picked && crm.auto);
+      if (currentView === "idle" && (!sess || sess.ended) && untouched) {
+        const s = data.suggested;
+        const client = s && crm.clients.find((c) => c.id === s.clientId);
+        if (client) pickClient(client, meetingNote(client, s.meeting), true);
+        else if (crm.picked && crm.auto) clearClient();
+      }
+    } catch {
+      // No CRM behind this server, or no network: the field stays a plain name field.
+      crm.available = false;
+      crm.clients = [];
+    } finally {
+      crm.loading = null;
+      renderClientNote();
+    }
+  })();
+  return crm.loading;
+}
+
+function onClientInput() {
+  const input = $("client-name");
+  if (crm.picked && input.value !== crm.picked.name) {
+    crm.picked = null;
+    crm.why = "";
+  }
+  crm.auto = false;
+  openClientList(false);
+  renderClientNote();
+}
+
+function onClientKey(e) {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if (!crm.clients.length) return;
+    e.preventDefault();
+    if (!crm.open) {
+      openClientList(!!crm.picked);
+      if (crm.open) setActiveClient(e.key === "ArrowDown" ? 0 : crm.matches.length - 1);
+      return;
+    }
+    const n = crm.matches.length;
+    setActiveClient(e.key === "ArrowDown" ? (crm.active + 1) % n : (crm.active - 1 + n) % n);
+  } else if (e.key === "Enter") {
+    if (crm.open && crm.active >= 0) {
+      e.preventDefault();
+      pickClient(crm.matches[crm.active], "");
+    } else if (!$("btn-start").disabled) {
+      closeClientList();
+      startSession();
+    }
+  } else if (e.key === "Escape" && crm.open) {
+    e.preventDefault();
+    closeClientList();
+  }
+}
+
 async function captureMic() {
   // autoGainControl stays off: the call app (Zoom/Teams/Meet) owns the mic level, we only listen.
   const stream = await navigator.mediaDevices.getUserMedia({
@@ -234,12 +427,22 @@ async function startSession() {
 
     mic = await captureMic(); // the salesperson
     loop = await captureLoopback(); // the client
-    const created = await live.api("POST", "/api/sessions", { clientName: $("client-name").value.trim() });
+    // Started from the "you are on a call" notification: the calendar's client may still be on its way.
+    if (crm.loading && !crm.picked && !$("client-name").value.trim()) await Promise.race([crm.loading, sleep(3000)]);
+    closeClientList();
+    const picked = crm.picked;
+    const clientName = picked ? picked.name : $("client-name").value.trim();
+    const created = await live.api("POST", "/api/sessions", {
+      clientName,
+      crmClientId: picked ? picked.id : undefined,
+      salesEmail: String(cfg.salesEmail || "").trim() || undefined,
+    });
 
     const start = Date.now();
     const s = {
       id: created.id,
       publicUrl: created.publicUrl,
+      editUrl: created.editUrl || "", // empty on a server from before editing existed
       start,
       audioCtx: new AudioContext(),
       chunkMs: Math.max(8, Number(cfg.chunkSeconds) || 20) * 1000,
@@ -254,7 +457,14 @@ async function startSession() {
       finalizing: false,
     };
     sess = s;
-    live.saveHistory({ id: s.id, publicUrl: s.publicUrl, clientName: $("client-name").value.trim(), startedAt: start });
+    live.saveHistory({
+      id: s.id,
+      publicUrl: s.publicUrl,
+      editUrl: s.editUrl,
+      clientName: created.clientName || clientName,
+      crmClientId: picked ? picked.id : undefined,
+      startedAt: start,
+    });
     addRecorder(s, mic, "sales");
     if (loop) addRecorder(s, loop, "client");
     mic = loop = null; // owned by the session now
@@ -270,6 +480,9 @@ async function startSession() {
     $("next-update").textContent = "";
     updateQueueInfo(s);
     $("public-url").textContent = s.publicUrl;
+    const shownName = created.clientName || clientName;
+    $("live-client").textContent = shownName ? `לקוח: ${shownName}${picked ? " · מקושר לכרטיס ב-CRM" : ""}` : "";
+    $("live-client").classList.toggle("hidden", !shownName);
     $("transcript").innerHTML = "";
     resetInsights();
 
@@ -632,6 +845,36 @@ function rememberPlanName(s, plan) {
 
 const historyName = (h) => h.clientName || h.planName || "לקוח ללא שם";
 
+/**
+ * Opens the edit page of a call in the browser. Calls saved before editing existed have no edit link
+ * yet: the server makes one the first time it is asked, and it is kept with the call from then on.
+ */
+async function openEdit(entry, btn) {
+  let url = entry.editUrl;
+  if (!url) {
+    const label = btn.textContent;
+    btn.disabled = true;
+    try {
+      const data = await live.api("GET", `/api/sessions/${entry.id}`, undefined, 20000);
+      url = data.editUrl || "";
+      if (url) {
+        entry.editUrl = url;
+        await live.saveHistory({ id: entry.id, editUrl: url });
+      }
+    } catch {
+      url = "";
+    } finally {
+      btn.disabled = false;
+    }
+    if (!url) {
+      btn.textContent = "לא זמין כרגע";
+      setTimeout(() => (btn.textContent = label), 2000);
+      return;
+    }
+  }
+  live.openExternal(url);
+}
+
 function historyMeta(h) {
   const d = new Date(h.startedAt);
   const day = d.toLocaleDateString("he-IL", { weekday: "short", day: "numeric", month: "numeric" });
@@ -683,7 +926,10 @@ async function renderHistory() {
       copy.textContent = "הועתק ✓";
       setTimeout(() => (copy.textContent = "העתק קישור"), 1500);
     });
-    li.append(text, open, copy);
+    const edit = document.createElement("button");
+    edit.textContent = "עריכה";
+    edit.addEventListener("click", () => openEdit(h, edit));
+    li.append(text, open, copy, edit);
     ul.append(li);
   }
   if (!shown.length) {
@@ -729,6 +975,7 @@ async function openSettings() {
   cfg = await live.getConfig();
   $("cfg-server").value = cfg.serverUrl || "";
   $("cfg-token").value = cfg.appToken || "";
+  $("cfg-email").value = cfg.salesEmail || "";
   $("cfg-every").value = cfg.analyzeEverySeconds || 120;
   $("cfg-mic").checked = !!cfg.micAlerts;
   $("cfg-login").checked = !!cfg.openAtLogin;
@@ -742,11 +989,13 @@ async function saveSettings() {
   cfg = await live.setConfig({
     serverUrl: $("cfg-server").value.trim().replace(/\/+$/, ""),
     appToken: $("cfg-token").value.trim(),
+    salesEmail: $("cfg-email").value.trim(),
     analyzeEverySeconds: Math.min(900, Math.max(30, Number($("cfg-every").value) || 120)),
     micAlerts: $("cfg-mic").checked,
     openAtLogin: $("cfg-login").checked,
   });
   show(currentView);
+  if (currentView === "idle") loadClients(); // a new server, code or email changes what the CRM answers
 }
 
 // ------------------------------------------------------------------
@@ -754,7 +1003,15 @@ async function saveSettings() {
 // ------------------------------------------------------------------
 
 $("btn-start").addEventListener("click", startSession);
-$("client-name").addEventListener("keydown", (e) => e.key === "Enter" && !$("btn-start").disabled && startSession());
+$("client-name").addEventListener("keydown", onClientKey);
+$("client-name").addEventListener("input", onClientInput);
+$("client-name").addEventListener("focus", () => crm.clients.length && !crm.open && openClientList(!!crm.picked));
+$("client-name").addEventListener("click", () => crm.clients.length && !crm.open && openClientList(!!crm.picked));
+$("client-name").addEventListener("blur", () => setTimeout(closeClientList, 120));
+$("client-clear").addEventListener("click", () => {
+  clearClient();
+  $("client-name").focus();
+});
 $("btn-update").addEventListener("click", () => runAnalyze(true));
 $("btn-note").addEventListener("click", sendNote);
 $("note").addEventListener("keydown", (e) => e.key === "Enter" && !$("btn-note").disabled && sendNote());
@@ -767,14 +1024,17 @@ $("btn-copy").addEventListener("click", () => sess && live.copy(sess.publicUrl))
 $("btn-open").addEventListener("click", () => sess && live.openExternal(sess.publicUrl));
 $("btn-copy2").addEventListener("click", () => sess && live.copy(sess.publicUrl));
 $("btn-open2").addEventListener("click", () => sess && live.openExternal(sess.publicUrl));
+$("btn-edit").addEventListener("click", () => sess && openEdit(sess, $("btn-edit")));
+$("btn-edit2").addEventListener("click", () => sess && openEdit(sess, $("btn-edit2")));
 $("btn-new").addEventListener("click", () => {
   if (sess && sess.finalizing) return;
   sess = null;
-  $("client-name").value = "";
+  clearClient();
   $("mic-banner").classList.add("hidden");
   showError("idle-error", null);
   show("idle");
   renderHistory();
+  loadClients();
 });
 $("history-search").addEventListener("input", renderHistory);
 $("btn-history-more").addEventListener("click", () => {
@@ -790,15 +1050,21 @@ live.onPromptStart(({ autoStart } = {}) => {
   // Still on the previous call's end screen: a new call can start once its final version is done.
   if (autoStart && currentView === "ended" && !(sess && sess.finalizing)) {
     sess = null;
-    $("client-name").value = "";
+    clearClient();
     showError("idle-error", null);
     show("idle");
     renderHistory();
   }
   if (currentView !== "idle") return;
+  // A call is starting: ask the CRM who the calendar says it is with (startSession waits a moment for it).
+  if (!sess && !starting) loadClients();
   if (autoStart) return startSession();
   $("mic-banner").classList.remove("hidden");
   $("client-name").focus();
+});
+// Back in the window after a while: the calendar may point at another client by now.
+window.addEventListener("focus", () => {
+  if (currentView === "idle" && !sess && !starting && Date.now() - crm.loadedAt > 60000) loadClients();
 });
 live.onMicLevel(showMicLevel);
 $("btn-sound-settings").addEventListener("click", () => live.openSoundSettings());
@@ -823,6 +1089,7 @@ live.onEndAndQuit(async () => {
   if (new URLSearchParams(location.search).has("selftest")) return runSelfTest();
   renderHistory();
   if (!cfg.serverUrl || !cfg.appToken) openSettings();
+  else loadClients();
 })();
 
 /** Records ~20s (uploading every chunk, even silence), ends the session, reports and quits. */

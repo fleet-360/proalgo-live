@@ -103,7 +103,7 @@ export function LiveView({ id, initial }: { id: string; initial: LiveState }) {
         </span>
       </header>
       <main className="deck">
-        <Deck plan={state.plan} />
+        <Deck plan={state.plan} clientName={name} />
       </main>
       <PlanText plan={state.plan} />
       {toast > 0 && (
