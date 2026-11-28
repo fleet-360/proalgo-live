@@ -1,0 +1,138 @@
+name: release-desktop
+
+# Builds the Pro Algorithm Live installer, signs it with Azure Artifact Signing
+# (the app exe, its helper exes and the installer itself), and publishes it as a GitHub Release.
+# Installed apps pick the release up through electron-updater.
+#
+# Trigger: push a tag v<version> (desktop/scripts/release.mjs does this after bumping the version).
+#          <version> must be the "version" in desktop/package.json.
+# A manual run (workflow_dispatch) from a branch builds and signs but publishes nothing:
+# the installer is a run artifact. A manual run on a tag re-publishes that tag (after a failed run).
+#
+# Signing happens INSIDE electron-builder, not after it: latest.yml carries the installer's hash,
+# so signing after the build would break the automatic update.
+#
+# What the run needs (all in place):
+#   - environment "release" with variables AZURE_CLIENT_ID / AZURE_TENANT_ID / AZURE_SUBSCRIPTION_ID.
+#     The Azure federated credential trusts repo:fleet-360@204174982/proalgo-live@1470677985:environment:release
+#     (GitHub's immutable subject format), so the job must run in that environment.
+#   - the signing account and certificate profile shared with fleet-360/STB and fleet-360/AgentAutoCAD.
+# The release is public, so it is built WITHOUT config.build.json (the access code); that file
+# is git-ignored and never reaches the runner.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write   # create the GitHub Release
+  id-token: write   # OIDC token for the Azure login (Artifact Signing)
+
+concurrency:
+  group: release-desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-sign-release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    # Must match the federated credential's subject (...:environment:release).
+    environment: release
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Version (package.json decides; the tag must agree)
+        id: ver
+        run: |
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $publish = 'false'
+          if ("${{ github.ref_type }}" -eq 'tag') {
+            if ("${{ github.ref_name }}" -ne "v$v") { throw "Tag '${{ github.ref_name }}' does not match desktop/package.json ($v). Expected v$v." }
+            $publish = 'true'
+          }
+          "version=$v"       | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "publish=$publish" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Pro Algorithm Live $v (publish=$publish)"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Access code must not be in the build
+        run: |
+          if (Test-Path config.build.json) { throw "config.build.json is in the checkout; the public release must not carry the access code." }
+
+      # OIDC login: no secret is stored anywhere. Azure trusts this job's GitHub token because it
+      # runs in the "release" environment of this repository. electron-builder's signing module
+      # (TrustedSigning) picks up this Azure CLI login.
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      # Signing is switched on here only, so a local `npm run dist` keeps working unsigned.
+      # publisherName also goes into app-update.yml: from this version on, the updater accepts
+      # only installers signed by PRO ALGORITHM LTD.
+      - name: Turn on signing for this build
+        run: |
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.build.win.azureSignOptions={publisherName:'PRO ALGORITHM LTD',endpoint:'https://eus.codesigning.azure.net/',codeSigningAccountName:'AutoCAD',certificateProfileName:'CertiCAD',fileDigest:'SHA256',timestampRfc3161:'http://timestamp.acs.microsoft.com',timestampDigest:'SHA256'};fs.writeFileSync('package.json',JSON.stringify(p,null,2))"
+
+      - name: Build and sign
+        run: npx electron-builder --win nsis --x64 --publish never
+
+      - name: Verify the signatures
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $files = @("dist/ProAlgorithmLive-Setup-$v.exe", "dist/win-unpacked/Pro Algorithm Live.exe")
+          $failed = 0
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $f
+            $subject = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
+            if ("$($sig.Status)" -eq 'Valid' -and $subject -match 'PRO ALGORITHM LTD' -and $sig.TimeStamperCertificate) {
+              Write-Host "OK  $f  ($subject)"
+            } else {
+              Write-Host "NOT TRUSTED  $f  status=$($sig.Status) signer='$subject' timestamp=$([bool]$sig.TimeStamperCertificate)" -ForegroundColor Red
+              $failed++
+            }
+          }
+          if ($failed) { throw "$failed file(s) failed the signature check." }
+
+      - name: Keep the installer as a run artifact (manual runs)
+        if: steps.ver.outputs.publish != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProAlgorithmLive-Setup-${{ steps.ver.outputs.version }}
+          path: |
+            desktop/dist/ProAlgorithmLive-Setup-${{ steps.ver.outputs.version }}.exe
+            desktop/dist/ProAlgorithmLive-Setup-${{ steps.ver.outputs.version }}.exe.blockmap
+            desktop/dist/latest.yml
+          if-no-files-found: error
+
+      - name: Publish the GitHub Release
+        if: steps.ver.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $files = @("dist/ProAlgorithmLive-Setup-$v.exe", "dist/ProAlgorithmLive-Setup-$v.exe.blockmap", "dist/latest.yml")
+          gh release view "v$v" 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload "v$v" @files --clobber
+          } else {
+            gh release create "v$v" @files --title "$v" --notes "Pro Algorithm Live $v" --verify-tag
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Publishing the release failed (exit $LASTEXITCODE)." }
