@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Redis } from "@upstash/redis";
-import type { Note, Segment, SessionMeta } from "./schema";
+import type { EditState, Note, Segment, SessionMeta } from "./schema";
 
 /**
  * Session storage. Uses Upstash Redis when configured (production on Vercel),
@@ -23,6 +23,9 @@ interface Store {
   /** "End call" arrived while an update held the lock (kept apart from meta so it can't clobber a concurrent save). */
   setFinalRequested(id: string): Promise<void>;
   isFinalRequested(id: string): Promise<boolean>;
+  /** Undo history and AI chat of /edit. Written only while holding the lock. */
+  getEdit(id: string): Promise<EditState>;
+  saveEdit(id: string, state: EditState): Promise<void>;
 }
 
 const TTL_SEC = 60 * 60 * 24 * 120; // keep sessions ~4 months
@@ -33,7 +36,10 @@ const k = {
   notes: (id: string) => `live:${id}:notes`,
   lock: (id: string) => `live:${id}:lock`,
   final: (id: string) => `live:${id}:final`,
+  edit: (id: string) => `live:${id}:edit`,
 };
+
+const emptyEdit = (): EditState => ({ history: [], chat: [] });
 
 class RedisStore implements Store {
   constructor(private r: Redis) {}
@@ -77,6 +83,12 @@ class RedisStore implements Store {
   async isFinalRequested(id: string) {
     return (await this.r.exists(k.final(id))) === 1;
   }
+  async getEdit(id: string) {
+    return (await this.r.get<EditState>(k.edit(id))) ?? emptyEdit();
+  }
+  async saveEdit(id: string, state: EditState) {
+    await this.r.set(k.edit(id), state, { ex: TTL_SEC });
+  }
 }
 
 class MemoryStore implements Store {
@@ -85,6 +97,7 @@ class MemoryStore implements Store {
   private notes = new Map<string, Note[]>();
   private locks = new Map<string, { until: number; token: string }>();
   private finals = new Set<string>();
+  private edits = new Map<string, EditState>();
   async getMeta(id: string) {
     const m = this.metas.get(id);
     return m ? structuredClone(m) : null;
@@ -120,6 +133,13 @@ class MemoryStore implements Store {
   async isFinalRequested(id: string) {
     return this.finals.has(id);
   }
+  async getEdit(id: string) {
+    const e = this.edits.get(id);
+    return e ? structuredClone(e) : emptyEdit();
+  }
+  async saveEdit(id: string, state: EditState) {
+    this.edits.set(id, structuredClone(state));
+  }
 }
 
 /** Upstash env names depend on the prefix chosen in Vercel (KV_, STORAGE_, ...), so fall back to a suffix match. */
@@ -149,4 +169,5 @@ function makeStore(): Store {
 
 // Survive Next.js dev hot reloads.
 const g = globalThis as unknown as { __liveStore?: Store };
-export const store: Store = g.__liveStore ?? (g.__liveStore = makeStore());
+export const store: Store =
+  g.__liveStore && typeof g.__liveStore.getEdit === "function" ? g.__liveStore : (g.__liveStore = makeStore());

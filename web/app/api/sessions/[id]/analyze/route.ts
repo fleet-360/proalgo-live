@@ -1,10 +1,19 @@
-import { isAuthorized, unauthorized } from "@/lib/auth";
+import { after } from "next/server";
+import { isAuthorized, publicOrigin, unauthorized } from "@/lib/auth";
 import { analyze } from "@/lib/claude";
-import { hasBusinessContent, samePlan } from "@/lib/schema";
+import { linkSessionToCrm } from "@/lib/edit";
+import { hasBusinessContent, samePlan, type SessionMeta } from "@/lib/schema";
 import { store } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
+
+/** The CRM did not take the call's link when it started: try once more now that the call is over. */
+function relinkIfNeeded(req: Request, meta: SessionMeta) {
+  if (!meta.crmClientId || !meta.crmError) return;
+  const origin = publicOrigin(req);
+  after(() => linkSessionToCrm(meta.id, origin));
+}
 
 /** Below this much transcript (and no notes) there is nothing to build a plan from yet. */
 const MIN_CHARS = 250;
@@ -24,7 +33,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const meta = await store.getMeta(id);
   if (!meta) return Response.json({ error: "not found" }, { status: 404 });
 
-  const [segments, notes] = await Promise.all([store.getSegments(id), store.getNotes(id)]);
+  const [firstSegments, firstNotes] = await Promise.all([store.getSegments(id), store.getNotes(id)]);
+  let segments = firstSegments;
+  let notes = firstNotes;
   const nothingNew = segments.length === meta.analyzedSegments && notes.length === meta.analyzedNotes;
   if (nothingNew && !final && !body.force) {
     return Response.json({ skipped: true, version: meta.version, plan: meta.plan, insights: meta.insights });
@@ -36,6 +47,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       meta.status = "ended";
       meta.updatedAt = Date.now();
       await store.saveMeta(meta);
+      relinkIfNeeded(req, meta);
     }
     return Response.json({ skipped: true, reason: "too little transcript", version: meta.version, plan: meta.plan });
   }
@@ -47,7 +59,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return Response.json({ busy: true, version: meta.version }, { status: 409 });
   }
   try {
-    const result = await analyze({ segments, notes, previous: meta.plan, clientName: meta.clientName, final, deadline });
+    // Read again under the lock: an edit on /edit may have finished between the first read and the lock,
+    // and this run must start from the edited plan and see the note that edit left.
+    const [current, nowSegments, nowNotes] = await Promise.all([store.getMeta(id), store.getSegments(id), store.getNotes(id)]);
+    const start = current ?? meta;
+    segments = nowSegments;
+    notes = nowNotes;
+    const result = await analyze({ segments, notes, previous: start.plan, clientName: start.clientName, final, deadline });
     // Re-read: other fields may have changed while Claude was thinking.
     const fresh = (await store.getMeta(id)) ?? meta;
     const showPlan = hasBusinessContent(result.plan) || !!fresh.plan;
@@ -64,6 +82,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     fresh.updatedAt = Date.now();
     if (final) fresh.status = "ended";
     await store.saveMeta(fresh);
+    if (final) relinkIfNeeded(req, fresh);
     return Response.json({ version: fresh.version, plan: fresh.plan, insights: fresh.insights, changed, final });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);

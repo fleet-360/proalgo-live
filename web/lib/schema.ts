@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { BULLET_LIMITS, EMPTY_PLAN, EMPTY_STAGE } from "./plan-shape";
+
+export { BULLET_LIMITS, EMPTY_PLAN };
 
 /** One work stage (01–05). Shown on slides 3–5 (full) and slide 6 (summary). */
 export const StageSchema = z.object({
@@ -59,6 +62,12 @@ export const CompletionSchema = z.object({
   roi: InsightsSchema.shape.roi,
 });
 
+/** "Edit with AI" on /edit: the whole revised plan and a short note to the salesperson about what changed. */
+export const RevisionSchema = z.object({
+  plan: PlanSchema,
+  reply: z.string().describe("משפט או שניים בעברית פשוטה לאיש המכירות: מה שינית בתוכנית. אם לא שינית משהו שביקש, למה"),
+});
+
 export type Stage = z.infer<typeof StageSchema>;
 export type Plan = z.infer<typeof PlanSchema>;
 export type Insights = z.infer<typeof InsightsSchema>;
@@ -75,6 +84,8 @@ export interface Segment {
 export interface Note {
   t: number;
   text: string;
+  /** "edit": written by the server when the plan was edited on /edit, so the next live update keeps the edit. */
+  kind?: "edit";
 }
 
 export interface SessionMeta {
@@ -89,6 +100,35 @@ export interface SessionMeta {
   analyzedSegments: number; // how many segments the current plan is based on
   analyzedNotes: number;
   lastError: string | null;
+  /** CRM client this call belongs to (picked in the desktop app). Sessions with a free-text name have none. */
+  crmClientId?: string;
+  salesEmail?: string;
+  /** Why the CRM did not get this call's link, if it did not. Kept apart from lastError, which is about the plan. */
+  crmError?: string | null;
+  /** Secret of /edit/{id}?k=... Never sent to the public page. Sessions from before editing existed get one lazily. */
+  editKey?: string;
+}
+
+/** One line in the "edit with AI" chat on /edit. "info" lines are written by the server (e.g. an undo). */
+export interface ChatMessage {
+  role: "user" | "assistant" | "info";
+  text: string;
+  t: number; // epoch ms
+}
+
+/** The plan as it was before an edit, kept for "undo". */
+export interface PlanVersion {
+  plan: Plan | null;
+  clientName: string;
+  /** What the edit that replaced this version did (shown in the chat and passed to the analyzer on undo). */
+  label: string;
+  at: number;
+}
+
+/** Editing state of a session. Lives in its own key so the public page's polling never reads it. */
+export interface EditState {
+  history: PlanVersion[];
+  chat: ChatMessage[];
 }
 
 /** A session nobody ended (app crashed, laptop closed) stops claiming to be live after a few quiet hours. */
@@ -99,8 +139,6 @@ export function effectiveStatus(meta: SessionMeta, finalRequested = false, now =
   if (finalRequested && now - meta.updatedAt > 6 * 60 * 1000) return "ended";
   return now - meta.updatedAt > STALE_MS ? "ended" : "live";
 }
-
-const EMPTY_STAGE: Stage = { title: "", shortTitle: "", intro: "", bullets: [], goal: "", summary: "" };
 
 const clean = (s: string) => (s ?? "").replace(/\s+/g, " ").trim();
 const bullet = (s: string) => clean(s).replace(/^[\s•\-–*·]+/, "").trim();
@@ -118,11 +156,11 @@ export function normalizePlan(p: Plan): Plan {
   while (parts.length < 3) parts.push("");
   return {
     clientName: clean(p.clientName),
-    currentProcess: { intro: clean(p.currentProcess.intro), bullets: bulletList(p.currentProcess.bullets, 4) },
+    currentProcess: { intro: clean(p.currentProcess.intro), bullets: bulletList(p.currentProcess.bullets, BULLET_LIMITS.currentProcess) },
     solution: {
       title: unlabel(p.solution.title, /^הפתרון\s*[:–-]\s*/),
       intro: clean(p.solution.intro),
-      bullets: bulletList(p.solution.bullets, 5),
+      bullets: bulletList(p.solution.bullets, BULLET_LIMITS.solution),
       result: unlabel(p.solution.result, /^(התוצאה|תוצאה)\s*[:–-]\s*/),
     },
     parts,
@@ -130,11 +168,11 @@ export function normalizePlan(p: Plan): Plan {
       title: clean(s.title),
       shortTitle: clean(s.shortTitle),
       intro: clean(s.intro),
-      bullets: bulletList(s.bullets, 3),
+      bullets: bulletList(s.bullets, BULLET_LIMITS.stage),
       goal: unlabel(s.goal, /^(מטרה|המטרה)\s*[:–-]\s*/),
       summary: clean(s.summary),
     })),
-    requirements: { intro: clean(p.requirements.intro), bullets: bulletList(p.requirements.bullets, 4) },
+    requirements: { intro: clean(p.requirements.intro), bullets: bulletList(p.requirements.bullets, BULLET_LIMITS.requirements) },
     scopeSubtitle: clean(p.scopeSubtitle),
     checkpoint: clean(p.checkpoint),
   };
@@ -203,4 +241,25 @@ export function hasBusinessContent(p: Plan | null): boolean {
 /** Same plan for the client's eyes (ignores whitespace differences). */
 export function samePlan(a: Plan | null, b: Plan | null): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * Which parts of the deck differ between two versions, in the words the salesperson sees on the slides.
+ * Used to tell the live analyzer which parts were set by hand.
+ */
+export function changedParts(before: Plan | null, after: Plan): string[] {
+  const a = before ?? EMPTY_PLAN;
+  const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+  const out: string[] = [];
+  if (a.clientName !== after.clientName) out.push("שם הלקוח");
+  if (!same(a.currentProcess, after.currentProcess)) out.push("התהליך היום");
+  if (!same(a.solution, after.solution)) out.push("הפתרון");
+  if (!same(a.parts, after.parts)) out.push("שמות החלקים");
+  after.stages.forEach((s, i) => {
+    if (!same(a.stages[i], s)) out.push(`שלב ${i + 1}`);
+  });
+  if (!same(a.requirements, after.requirements)) out.push("מה נדרש מכם");
+  if (a.scopeSubtitle !== after.scopeSubtitle) out.push("שורת ההיקף");
+  if (a.checkpoint !== after.checkpoint) out.push("נקודת הבקרה");
+  return out;
 }

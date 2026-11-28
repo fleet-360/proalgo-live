@@ -5,12 +5,17 @@ import {
   CompletionSchema,
   hasBusinessContent,
   normalizePlan,
+  RevisionSchema,
   sanitizePlan,
   type Analysis,
+  type ChatMessage,
   type Note,
   type Plan,
   type Segment,
 } from "./schema";
+import { dropEchoes, mergeSegments } from "./transcript";
+
+export { dropEchoes, mergeSegments };
 
 // Retries are handled here against the route's deadline, so the SDK must not retry on its own.
 const client = new Anthropic({ maxRetries: 0 });
@@ -61,47 +66,32 @@ function mmss(ms: number) {
   return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 
-const words = (s: string) =>
-  new Set(
-    s
-      .replace(/[^\p{L}\p{N}\s]/gu, " ")
-      .split(/\s+/)
-      .filter((w) => w.length > 1),
-  );
-
-/**
- * Without headphones the mic also picks up the client from the speakers, so the same words arrive
- * on both channels. Drop a "sales" segment that mostly repeats a nearby "client" segment.
- */
-export function dropEchoes(segs: Segment[]): Segment[] {
-  const clients = segs.filter((s) => s.speaker === "client").map((s) => ({ t: s.t, w: words(s.text) }));
-  return segs.filter((s) => {
-    if (s.speaker !== "sales") return true;
-    const w = words(s.text);
-    if (w.size < 3) return true;
-    return !clients.some((c) => {
-      if (Math.abs(c.t - s.t) > 25_000) return false;
-      let shared = 0;
-      for (const x of w) if (c.w.has(x)) shared++;
-      return shared / w.size >= 0.6;
-    });
-  });
-}
-
 /** Merge consecutive lines by the same speaker and render as text lines. */
 export function formatTranscript(segs: Segment[]): string[] {
-  const lines: string[] = [];
-  let cur: { t: number; speaker: string; text: string } | null = null;
-  for (const s of dropEchoes([...segs].sort((a, b) => a.t - b.t))) {
-    if (cur && cur.speaker === s.speaker && s.t - cur.t < 60_000) {
-      cur.text += " " + s.text;
-    } else {
-      if (cur) lines.push(`[${mmss(cur.t)}] ${cur.speaker === "sales" ? "איש המכירות" : "לקוח"}: ${cur.text}`);
-      cur = { t: s.t, speaker: s.speaker, text: s.text };
-    }
+  return mergeSegments(segs).map((c) => `[${mmss(c.t)}] ${c.speaker === "sales" ? "איש המכירות" : "לקוח"}: ${c.text}`);
+}
+
+/**
+ * The transcript as the first content blocks of a request, in fixed 40-line chunks. A cache breakpoint on the
+ * last *full* chunk is written once and then read by every later request; the one on the growing tail chunk
+ * is a bonus. Live updates and chat edits build the same blocks, so they can read each other's cache.
+ */
+function transcriptBlocksFor(lines: string[]): Anthropic.Beta.BetaTextBlockParam[] {
+  const CHUNK = 40;
+  const blocks: Anthropic.Beta.BetaTextBlockParam[] = [];
+  for (let i = 0; i < lines.length; i += CHUNK) {
+    blocks.push({ type: "text", text: lines.slice(i, i + CHUNK).join("\n") });
   }
-  if (cur) lines.push(`[${mmss(cur.t)}] ${cur.speaker === "sales" ? "איש המכירות" : "לקוח"}: ${cur.text}`);
-  return lines;
+  if (!blocks.length) blocks.push({ type: "text", text: "(השיחה רק התחילה, אין עדיין תמלול)" });
+  blocks[0] = { ...blocks[0], text: "<transcript>\n" + blocks[0].text };
+  const fullChunks = Math.floor(lines.length / CHUNK);
+  const lastFull = fullChunks - 1;
+  const last = blocks.length - 1;
+  if (lastFull >= 0 && lastFull !== last) {
+    blocks[lastFull] = { ...blocks[lastFull], cache_control: { type: "ephemeral" } };
+  }
+  blocks[last] = { ...blocks[last], cache_control: { type: "ephemeral" } };
+  return blocks;
 }
 
 export async function analyze(input: {
@@ -113,24 +103,7 @@ export async function analyze(input: {
   /** Epoch ms by which we must have returned (the route's function limit minus a margin). */
   deadline: number;
 }): Promise<Analysis> {
-  const lines = formatTranscript(input.segments);
-
-  // Transcript goes first in fixed 40-line chunks. A cache breakpoint on the last *full* chunk is written
-  // once and then read by every later update; the breakpoint on the growing tail chunk is a bonus.
-  const CHUNK = 40;
-  const transcriptBlocks: Anthropic.Beta.BetaTextBlockParam[] = [];
-  for (let i = 0; i < lines.length; i += CHUNK) {
-    transcriptBlocks.push({ type: "text", text: lines.slice(i, i + CHUNK).join("\n") });
-  }
-  if (!transcriptBlocks.length) transcriptBlocks.push({ type: "text", text: "(השיחה רק התחילה, אין עדיין תמלול)" });
-  transcriptBlocks[0] = { ...transcriptBlocks[0], text: "<transcript>\n" + transcriptBlocks[0].text };
-  const fullChunks = Math.floor(lines.length / CHUNK);
-  const lastFull = fullChunks - 1;
-  const last = transcriptBlocks.length - 1;
-  if (lastFull >= 0 && lastFull !== last) {
-    transcriptBlocks[lastFull] = { ...transcriptBlocks[lastFull], cache_control: { type: "ephemeral" } };
-  }
-  transcriptBlocks[last] = { ...transcriptBlocks[last], cache_control: { type: "ephemeral" } };
+  const transcriptBlocks = transcriptBlocksFor(formatTranscript(input.segments));
 
   const notes = input.notes.map((n) => `[${mmss(n.t)}] ${n.text}`).join("\n");
   const tail = [
@@ -260,6 +233,76 @@ export async function analyze(input: {
     }
   }
   return result;
+}
+
+/**
+ * "Edit with AI" on /edit: the salesperson asks for a change in free text and gets the whole plan back,
+ * revised, with a short note about what changed. Same model, system prompt and transcript blocks as the
+ * live updates; only the closing instruction differs.
+ */
+export async function revisePlan(input: {
+  segments: Segment[];
+  plan: Plan;
+  clientName: string;
+  chat: ChatMessage[];
+  instruction: string;
+  /** Epoch ms by which we must have returned. */
+  deadline: number;
+}): Promise<{ plan: Plan; reply: string; removed: string[] }> {
+  const transcriptBlocks = transcriptBlocksFor(formatTranscript(input.segments));
+  const history = input.chat
+    .filter((m) => m.role !== "info")
+    .slice(-12)
+    .map((m) => `${m.role === "user" ? "איש המכירות" : "אתה"}: ${m.text}`)
+    .join("\n");
+  const tail = [
+    "</transcript>",
+    input.clientName ? `<client_name>${input.clientName}</client_name>` : "",
+    `<current_plan>\n${JSON.stringify(input.plan)}\n</current_plan>`,
+    history ? `<edit_chat_so_far>\n${history}\n</edit_chat_so_far>` : "",
+    `<edit_request>\n${input.instruction}\n</edit_request>`,
+    [
+      "מצב עריכה: איש המכירות עובר עכשיו על התוכנית ומבקש ממך שינוי (edit_request). זו לא שיחה חיה ואין עדכון אוטומטי.",
+      "- בצע את מה שביקש, גם אם זה שונה ממה שנאמר בתמלול. הוא מכיר את הלקוח.",
+      "- שנה רק את מה שהבקשה דורשת. כל שדה אחר מעתיקים מילה במילה מ-current_plan, כולל סדר הנקודות.",
+      "- המבנה והאורכים של המצגת נשארים: 5 שלבים, 3 שמות חלקים, נקודות קצרות שנכנסות לכרטיס.",
+      "- גם אם ביקש: בלי מחירים, שעות, עלויות, תקציב או לוחות זמנים של הפרויקט. אם הבקשה היא בדיוק זה, אל תשנה את התוכנית והסבר ב-reply שזה לא נכנס למצגת של הלקוח.",
+      "- אם הבקשה לא ברורה, אל תנחש שינוי גדול: החזר את התוכנית כמו שהיא ושאל ב-reply מה הכוונה.",
+      "החזר את התוכנית המלאה אחרי השינוי, ו-reply: משפט או שניים בעברית פשוטה שאומרים מה שינית.",
+    ].join("\n"),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const timeout = Math.min(240_000, input.deadline - Date.now() - 5_000);
+  if (timeout < 20_000) throw new Error("Not enough time left for a Claude call");
+  const response = await client.beta.messages.parse(
+    {
+      model: MODEL,
+      max_tokens: 16000,
+      betas: ["server-side-fallback-2026-07-01"],
+      fallbacks: "default",
+      output_config: { effort: EFFORT, format: betaZodOutputFormat(RevisionSchema) },
+      system: [{ type: "text", text: SYSTEM, cache_control: { type: "ephemeral" } }],
+      messages: [{ role: "user", content: [...transcriptBlocks, { type: "text", text: tail }] }],
+    },
+    { timeout },
+  );
+  const u = response.usage;
+  console.log(
+    `revise: model=${response.model} stop=${response.stop_reason} in=${u.input_tokens} cache_read=${u.cache_read_input_tokens ?? 0} cache_write=${u.cache_creation_input_tokens ?? 0} out=${u.output_tokens}`,
+  );
+  if (response.stop_reason === "refusal") {
+    throw new Error(`Claude declined (${response.stop_details?.category ?? "unknown"})`);
+  }
+  if (response.stop_reason === "max_tokens") throw new Error("Claude output was cut off (max_tokens)");
+  const parsed = response.parsed_output;
+  if (!parsed) throw new Error("Claude returned output that did not match the schema");
+  const { plan, removed } = sanitizePlan(normalizePlan(parsed.plan), input.plan);
+  if (removed.length) console.warn("revise: removed price/time text from the deck:", removed);
+  // A stage the model blanked by mistake stays as it was: one chat request must not empty a slide.
+  const safe = stagesComplete(input.plan) && !stagesComplete(plan) ? fillFrom(plan, input.plan) : plan;
+  return { plan: safe, reply: parsed.reply.replace(/\s+/g, " ").trim().slice(0, 600), removed };
 }
 
 function stageComplete(s: Plan["stages"][number] | undefined): boolean {

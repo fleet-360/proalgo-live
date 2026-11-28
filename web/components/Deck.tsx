@@ -1,18 +1,52 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { EMPTY_PLAN } from "@/lib/plan-shape";
 import type { Plan, Stage } from "@/lib/schema";
 
 /*
- * 1:1 rebuild of the "תוכנית עבודה" Canva deck. Backgrounds are the original pages
- * exported without their text; every text box below sits at the exact position
- * (in 1920x1080 px) it had in Canva.
+ * The six-page "תוכנית עבודה" deck on a 1920x1080 stage. Everything is drawn here in CSS and SVG, in the
+ * palette of the company's spec-request page (cream page, paper cards, mint band, coffee ink, tomato
+ * accents, soft wavy lines). Text boxes sit at fixed positions and shrink their font until the text fits.
  */
+
+export { EMPTY_PLAN };
 
 const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
+const C = {
+  page: "#F4ECD6",
+  ink: "#3A2418",
+  ink2: "#6A4330",
+  ink3: "#4F3324",
+  paper: "#FFF9EC",
+  line: "#DCCFB0",
+  line2: "#E3D6B8",
+  mint: "#9ED9C3",
+  mintLine: "#7FBFA8",
+  mintWave: "#86C9B0",
+  tomato: "#E0432F",
+  tomatoText: "#C2311E",
+  dark: "#3A2418",
+  darkInk: "#F4ECD6",
+  darkMuted: "#E8DCC0",
+  green: "#1F7A55",
+};
+
+/**
+ * One color per stage, all from the palette. `ink` is the number's color on top of it.
+ * White on the tomato is readable only at large sizes, so small number tags use `small` instead.
+ */
+export const STAGE_COLORS: { bg: string; ink: string; ring?: string; small?: string }[] = [
+  { bg: C.tomato, ink: "#FFFFFF", small: "#C93824" },
+  { bg: C.green, ink: C.paper },
+  { bg: C.ink2, ink: C.page },
+  { bg: C.mint, ink: C.ink, ring: C.mintLine },
+  { bg: C.dark, ink: C.page },
+];
+
 /** Scales a 1920x1080 slide to the width of its frame. */
-function Frame({ bg, children }: { bg: string; children: React.ReactNode }) {
+function Frame({ tone = "page", children }: { tone?: "page" | "mint" | "dark"; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState(0);
   useIsoLayoutEffect(() => {
@@ -26,14 +60,7 @@ function Frame({ bg, children }: { bg: string; children: React.ReactNode }) {
   }, []);
   return (
     <div className="frame" ref={ref}>
-      <div
-        className="slide"
-        style={{
-          backgroundImage: `url(${bg})`,
-          transform: `scale(${scale})`,
-          visibility: scale ? "visible" : "hidden",
-        }}
-      >
+      <div className={`slide tone-${tone}`} style={{ transform: `scale(${scale})`, visibility: scale ? "visible" : "hidden" }}>
         {children}
       </div>
     </div>
@@ -102,7 +129,7 @@ function Box({
       setFs(s);
     };
     fit();
-    // Heebo may finish loading after the first measure; measure again so text is never clipped.
+    // The web font may finish loading after the first measure; measure again so text is never clipped.
     const fonts = typeof document !== "undefined" ? document.fonts : undefined;
     let alive = true;
     fonts?.ready.then(() => alive && fit());
@@ -110,10 +137,14 @@ function Box({
     // A box measured while hidden (phone layout, narrow window) has no size; measure again once it shows.
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => fit()) : null;
     if (ro && ref.current) ro.observe(ref.current);
+    // Printing from the phone layout shows the slides for the first time: measure them in the print layout.
+    const print = typeof window !== "undefined" && window.matchMedia ? window.matchMedia("print") : null;
+    print?.addEventListener?.("change", fit);
     return () => {
       alive = false;
       fonts?.removeEventListener?.("loadingdone", fit);
       ro?.disconnect();
+      print?.removeEventListener?.("change", fit);
     };
   }, [watch, size, min, w, h]);
   return (
@@ -140,7 +171,7 @@ function Skel({ widths }: { widths: number[] }) {
 
 const RLM = "‏";
 
-/** Intro line, "• " bullets and an optional "מטרה:" line, like the Canva text boxes. */
+/** Intro line, bullets and an optional labelled closing line ("מטרה: ...", "התוצאה: ..."). */
 function Lines({ intro, bullets, goal, goalLabel = "מטרה" }: { intro: string; bullets: string[]; goal?: string; goalLabel?: string }) {
   const empty = !intro && !bullets.some(Boolean) && !goal;
   if (empty) return <Skel widths={[70, 85, 78, 82, 60]} />;
@@ -148,9 +179,17 @@ function Lines({ intro, bullets, goal, goalLabel = "מטרה" }: { intro: string
     <>
       {intro && <div>{RLM + intro}</div>}
       {bullets.filter(Boolean).map((b, i) => (
-        <div key={i}>{RLM + "• " + b}</div>
+        <div key={i} className="bullet">
+          <span className="mark" aria-hidden="true" />
+          <span>{RLM + b}</span>
+        </div>
       ))}
-      {goal && <div>{`${RLM}${goalLabel}: ${goal}`}</div>}
+      {goal && (
+        <div className="goal">
+          {RLM}
+          <b>{goalLabel}:</b> {goal}
+        </div>
+      )}
     </>
   );
 }
@@ -159,24 +198,148 @@ function linesKey(...parts: (string | string[] | undefined)[]) {
   return parts.map((p) => (Array.isArray(p) ? p.join("|") : p ?? "")).join("§");
 }
 
-function Title({ text, ...pos }: { text: string; x: number; y: number; w: number; h: number; size?: number }) {
+/* ---------- drawn pieces (no images) ---------- */
+
+/** A soft wavy line across `width`, starting off the left edge. */
+function wave(y: number, amp: number, len: number, width: number, shift = 0) {
+  let x = -len + shift;
+  let d = `M${x} ${y} Q ${x + len / 2} ${y - amp} ${x + len} ${y}`;
+  for (x += len; x < width + len; x += len) d += ` T ${x + len} ${y}`;
+  return d;
+}
+
+function Waves({
+  x = 0,
+  y = 0,
+  w = 1920,
+  h = 1080,
+  color,
+  rows,
+  amp = 26,
+  len = 240,
+  stroke = 3,
+  opacity = 1,
+}: {
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  color: string;
+  rows: number[];
+  amp?: number;
+  len?: number;
+  stroke?: number;
+  opacity?: number;
+}) {
   return (
-    <Box {...pos} size={pos.size ?? 24} min={16} className="card-title" watch={text}>
-      {text || <Skel widths={[55]} />}
-    </Box>
+    <svg className="art" style={{ left: x, top: y, opacity }} width={w} height={h} viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
+      {rows.map((ry, i) => (
+        <path key={i} d={wave(ry, amp, len, w, (i % 3) * (len / 3))} fill="none" stroke={color} strokeWidth={stroke} strokeLinecap="round" />
+      ))}
+    </svg>
   );
 }
 
-function StageCard({ stage, title, body }: { stage: Stage; title: [number, number, number, number]; body: [number, number, number, number] }) {
+/** A smooth line through the points (Catmull-Rom as cubic Bezier segments). */
+function smooth(pts: number[][]) {
+  let d = `M${pts[0][0]} ${pts[0][1]}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [p0, p1, p2, p3] = [pts[i - 1] ?? pts[i], pts[i], pts[i + 1], pts[i + 2] ?? pts[i + 1]];
+    d += ` C${p1[0] + (p2[0] - p0[0]) / 6} ${p1[1] + (p2[1] - p0[1]) / 6} ${p2[0] - (p3[0] - p1[0]) / 6} ${p2[1] - (p3[1] - p1[1]) / 6} ${p2[0]} ${p2[1]}`;
+  }
+  return d;
+}
+
+// The five stops on the cover's ticket, right to left.
+const TICKET_STOPS = [
+  [462, 52],
+  [355, 118],
+  [248, 58],
+  [141, 122],
+  [34, 60],
+];
+
+/** The company logo (web/public/logo-dark.png, the same file the company's site uses). On the dark slide it is shown in white. */
+function Logo({ x = 44, y = 36, size = 58, light = false }: { x?: number; y?: number; size?: number; light?: boolean }) {
+  return (
+    <div className="logo-lockup" dir="ltr" style={{ left: x, top: y, height: size }}>
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src="/logo-dark.png" alt="Pro Algorithm" style={{ height: Math.round(size * 0.44), width: "auto", display: "block", filter: light ? "brightness(0) invert(1)" : undefined }} />
+    </div>
+  );
+}
+
+function Badge({ n, x, y, d }: { n: number; x: number; y: number; d: number }) {
+  const c = STAGE_COLORS[n - 1];
+  return (
+    <div
+      className="badge"
+      style={{
+        left: x - d / 2,
+        top: y - d / 2,
+        width: d,
+        height: d,
+        background: c.bg,
+        color: c.ink,
+        fontSize: d * 0.42,
+        borderColor: c.ring ?? c.bg,
+      }}
+    >
+      {String(n).padStart(2, "0")}
+    </div>
+  );
+}
+
+/** Dotted flight-path between points, like the route on the spec-request page. */
+function Route({ d, arrowAt, light = false }: { d: string; arrowAt?: [number, number, number]; light?: boolean }) {
+  return (
+    <svg className="art" width={1920} height={1080} viewBox="0 0 1920 1080" aria-hidden="true">
+      <path d={d} fill="none" stroke={light ? C.darkMuted : C.ink2} strokeWidth="5" strokeDasharray="2 15" strokeLinecap="round" />
+      {arrowAt && (
+        <g transform={`translate(${arrowAt[0]},${arrowAt[1]}) rotate(${arrowAt[2]})`}>
+          <circle r="27" fill={light ? C.dark : C.page} />
+          <path d="M-13 0 L13 0 M3 -9 L12 0 L3 9" stroke={C.tomato} strokeWidth="5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+        </g>
+      )}
+    </svg>
+  );
+}
+
+/* ---------- slides 3 to 5: the stage cards ---------- */
+
+const CARD_W = 530;
+const CARD_H = 624;
+const CARD_Y = 292;
+const BADGE_D = 128;
+
+/** Paper card with a colored top edge and its badge sitting on the top-right corner. */
+function CardShell({ x, color, dashed = false, children }: { x: number; color: string; dashed?: boolean; children?: React.ReactNode }) {
+  return (
+    <div className={`paper-card ${dashed ? "dashed" : ""}`} style={{ left: x, top: CARD_Y, width: CARD_W, height: CARD_H }}>
+      {!dashed && <span className="edge" style={{ background: color }} />}
+      {children}
+    </div>
+  );
+}
+
+const badgeCenter = (x: number): [number, number] => [x + CARD_W - 96, CARD_Y];
+
+function StageCard({ n, stage, x }: { n: number; stage: Stage; x: number }) {
+  const [bx, by] = badgeCenter(x);
   return (
     <>
-      <Title text={stage.title} x={title[0]} y={title[1]} w={title[2]} h={title[3]} />
+      <CardShell x={x} color={STAGE_COLORS[n - 1].bg} />
+      <Badge n={n} x={bx} y={by} d={BADGE_D} />
+      <Box x={x + 40} y={CARD_Y + 78} w={CARD_W - 80} h={96} size={36} min={20} className="card-title" watch={stage.title}>
+        <div style={{ width: "100%" }}>{stage.title ? RLM + stage.title : <Skel widths={[55]} />}</div>
+      </Box>
       <Box
-        x={body[0]}
-        y={body[1]}
-        w={body[2]}
-        h={body[3]}
-        size={23}
+        x={x + 40}
+        y={CARD_Y + 186}
+        w={CARD_W - 80}
+        h={CARD_H - 186 - 34}
+        size={30}
+        min={15}
         className="lines"
         watch={linesKey(stage.intro, stage.bullets, stage.goal)}
       >
@@ -186,87 +349,238 @@ function StageCard({ stage, title, body }: { stage: Stage; title: [number, numbe
   );
 }
 
-function PartLabel({ letter, name, x, y, w, h, size }: { letter: string; name: string; x: number; y: number; w: number; h: number; size: number }) {
+/** The mint circle with the section name and this page's part ("חלק א׳ – ..."). */
+function PartCircle({ cx, letter, name }: { cx: number; letter: string; name: string }) {
+  const d = 640;
+  const cy = 570;
   return (
-    <Box x={x} y={y} w={w} h={h} size={size} min={22} className="circle-sub on-dark" watch={name}>
-      <div style={{ width: "100%" }}>{name ? `${RLM}חלק ${letter} – ${name}` : <Skel widths={[70, 50]} />}</div>
-    </Box>
+    <>
+      <div className="part-circle" style={{ left: cx - d / 2, top: cy - d / 2, width: d, height: d }}>
+        <svg width={d} height={d} viewBox={`0 0 ${d} ${d}`} style={{ display: "block" }} aria-hidden="true">
+          {[150, 250, 350, 450, 550].map((ry, i) => (
+            <path key={i} d={wave(ry, 22, 200, d, i * 60)} fill="none" stroke={C.mintWave} strokeWidth="3" strokeLinecap="round" />
+          ))}
+        </svg>
+      </div>
+      <div className="circle-title" style={{ left: cx - 280, top: cy - 196, width: 560 }}>
+        שלבי עבודה
+        <br />
+        בפרויקט
+      </div>
+      <div className="part-pill" style={{ left: cx - 90, top: cy + 30, width: 180 }}>
+        {RLM}חלק {letter}
+      </div>
+      <Box x={cx - 235} y={cy + 106} w={470} h={128} size={40} min={22} className="circle-sub on-dark" watch={name}>
+        <div style={{ width: "100%" }}>{name ? RLM + name : <Skel widths={[70, 50]} />}</div>
+      </Box>
+    </>
   );
 }
 
-const STAGE_COLORS = ["#6d90fa", "#5fcafa", "#cb6ce6", "#8743dd", "#20caff"];
-// Slide 6 cards, right to left: stage 01 is the rightmost.
-const SCOPE_CARD_X = [1481, 1166, 851, 536, 229.5];
+/** Where the two cards and the circle sit: the circle on one side, the cards on the other, read right to left. */
+function stagesLayout(circle: "left" | "right") {
+  return circle === "left" ? { cx: 390, first: 1350, second: 780 } : { cx: 1530, first: 610, second: 40 };
+}
 
-export function Deck({ plan }: { plan: Plan | null }) {
+/** Dotted hops: in from the edge to the first badge, over to the second, and on to the circle. */
+function hops(circle: "left" | "right") {
+  const { first, second } = stagesLayout(circle);
+  const [ax, ay] = badgeCenter(first);
+  const [bx, by] = badgeCenter(second);
+  const mid = (ax + bx) / 2;
+  const endX = circle === "left" ? 700 : 1220 + 20;
+  const startX = circle === "left" ? 1960 : 1180;
+  const d =
+    circle === "left"
+      ? `M${startX} 96 Q ${ax + 90} 150 ${ax} ${ay} Q ${mid} ${ay - 250} ${bx} ${by} Q ${(bx + endX) / 2 + 40} ${by - 190} ${endX} 372`
+      : `M${ax} ${ay} Q ${mid} ${ay - 250} ${bx} ${by} M${ax} ${ay} Q ${(ax + startX) / 2} ${ay - 170} ${startX + 80} 372`;
+  return { d, arrow: [mid, ay - 125, 180] as [number, number, number] };
+}
+
+function StagesSlide({
+  circle,
+  letter,
+  part,
+  children,
+}: {
+  circle: "left" | "right";
+  letter: string;
+  part: string;
+  children: React.ReactNode;
+}) {
+  const { cx } = stagesLayout(circle);
+  const { d, arrow } = hops(circle);
+  return (
+    <Frame>
+      <Waves color={C.line2} rows={[972, 1030]} amp={22} len={260} />
+      <Route d={d} arrowAt={arrow} />
+      <Logo />
+      <PartCircle cx={cx} letter={letter} name={part} />
+      {children}
+    </Frame>
+  );
+}
+
+/* ---------- slide 6: the five stages in short ---------- */
+
+const SCOPE_W = 300;
+const SCOPE_H = 560;
+const SCOPE_Y = 252;
+// Right to left: stage 01 is the rightmost card.
+const SCOPE_X = [1458, 1134, 810, 486, 162];
+
+export function Deck({ plan, clientName }: { plan: Plan | null; clientName?: string }) {
   const p: Plan = plan ?? EMPTY_PLAN;
   const s = p.stages;
+  const name = (clientName ?? "") || p.clientName;
+  const a = stagesLayout("left");
+  const b = stagesLayout("right");
   return (
     <>
-      {/* 1 – cover (static) */}
-      <Frame bg="/slides/slide1.png">{null}</Frame>
+      {/* 1 – cover */}
+      <Frame tone="mint">
+        <Waves color={C.mintWave} rows={[110, 250, 390, 530, 670, 810]} amp={34} len={320} />
+        <Logo x={120} y={96} size={92} />
+        <div className="cover-title" style={{ left: 760, top: 300, width: 1040 }}>
+          תוכנית עבודה
+        </div>
+        {name && (
+          <Box x={760} y={560} w={1040} h={170} size={68} min={34} className="cover-name on-dark" watch={name}>
+            <div style={{ width: "100%" }}>
+              <span className="for">הוכן עבור</span>
+              {RLM + name}
+            </div>
+          </Box>
+        )}
+        <div className="cover-ticket" style={{ left: 120, top: 372, width: 560, height: 330 }} aria-hidden="true">
+          <i className="notch t" />
+          <i className="notch b" />
+          <div className="row">
+            <span dir="ltr">PRO ALGORITHM</span>
+            <span>5 שלבים</span>
+          </div>
+          <svg width="496" height="170" viewBox="0 0 496 170">
+            <path d={smooth(TICKET_STOPS)} fill="none" stroke={C.ink2} strokeWidth="4" strokeDasharray="2 12" strokeLinecap="round" />
+            {TICKET_STOPS.map(([cx, cy], i) => (
+              <g key={i}>
+                <circle cx={cx} cy={cy} r="25" fill={STAGE_COLORS[i].bg} stroke={STAGE_COLORS[i].ring ?? C.paper} strokeWidth="3" />
+                <text x={cx} y={cy + 8} textAnchor="middle" fontSize="22" fontWeight="800" fill={STAGE_COLORS[i].ink} direction="ltr">
+                  {`0${i + 1}`}
+                </text>
+              </g>
+            ))}
+          </svg>
+        </div>
+        <div className="cover-bar" style={{ left: 0, top: 930, width: 1920, height: 150 }}>
+          <span>פרטי ההצעה</span>
+          <i />
+          <span>שלבי העבודה</span>
+          <i />
+          <span>היקף ההצעה</span>
+        </div>
+      </Frame>
 
       {/* 2 – the request: today's process and the solution */}
-      <Frame bg="/slides/slide2.png">
-        <Box x={187} y={318} w={978} h={262} size={23} className="lines" watch={linesKey(p.currentProcess.intro, p.currentProcess.bullets)}>
+      <Frame>
+        <div className="mint-band" style={{ left: 1570, top: 0, width: 350, height: 1080 }}>
+          <Waves w={350} color={C.mintWave} rows={[90, 230, 370, 510, 650, 790, 930, 1070]} amp={30} len={230} />
+        </div>
+        <Logo />
+        <div className="slide-title" style={{ left: 420, top: 62, width: 1070 }}>
+          פרטי ההצעה ובקשת הלקוח
+        </div>
+        <div className="paper-card ticket" style={{ left: 110, top: 212, width: 1380, height: 820 }}>
+          <span className="edge" style={{ background: C.tomato, right: 60, left: "auto", width: 420 }} />
+          <i className="notch r" style={{ top: 344 }} />
+          <i className="notch l" style={{ top: 344 }} />
+          <span className="perf" style={{ top: 358 }} />
+        </div>
+        <div className="card-label" style={{ left: 170, top: 246, width: 1260 }}>
+          התהליך היום
+        </div>
+        <Box x={170} y={308} w={1260} h={240} size={32} min={16} className="lines" watch={linesKey(p.currentProcess.intro, p.currentProcess.bullets)}>
           <Lines intro={p.currentProcess.intro} bullets={p.currentProcess.bullets} />
         </Box>
-        <Box x={187} y={590} w={978} h={52} size={32} min={20} style={{ fontWeight: 700, color: "#112f8d", textAlign: "right" }} watch={p.solution.title}>
-          {p.solution.title ? `הפתרון: ${p.solution.title}` : <Skel widths={[45]} />}
+        <Box x={170} y={594} w={1260} h={62} size={38} min={22} className="solution-title" watch={p.solution.title}>
+          {p.solution.title ? `${RLM}הפתרון: ${p.solution.title}` : <Skel widths={[45]} />}
         </Box>
-        <Box x={187} y={652} w={978} h={340} size={23} className="lines" watch={linesKey(p.solution.intro, p.solution.bullets, p.solution.result)}>
-          <Lines intro={p.solution.intro} bullets={[...p.solution.bullets, ...(p.solution.result ? [`התוצאה: ${p.solution.result}`] : [])]} />
+        <Box x={170} y={668} w={1260} h={338} size={32} min={16} className="lines" watch={linesKey(p.solution.intro, p.solution.bullets, p.solution.result)}>
+          <Lines intro={p.solution.intro} bullets={p.solution.bullets} goal={p.solution.result} goalLabel="התוצאה" />
         </Box>
       </Frame>
 
       {/* 3 – stages 01, 02 */}
-      <Frame bg="/slides/slide3.png">
-        <PartLabel letter="א׳" name={p.parts[0]} x={150} y={540} w={466} h={140} size={40} />
-        <StageCard stage={s[0]} title={[836, 326, 420, 40]} body={[842, 378, 404, 286]} />
-        <StageCard stage={s[1]} title={[1380, 713, 426, 40]} body={[1377, 760, 424, 236]} />
-      </Frame>
+      <StagesSlide circle="left" letter="א׳" part={p.parts[0]}>
+        <StageCard n={1} stage={s[0]} x={a.first} />
+        <StageCard n={2} stage={s[1]} x={a.second} />
+      </StagesSlide>
 
       {/* 4 – stages 03, 04 */}
-      <Frame bg="/slides/slide4.png">
-        <PartLabel letter="ב׳" name={p.parts[1]} x={1320} y={488} w={460} h={140} size={42} />
-        <StageCard stage={s[2]} title={[222, 328, 426, 40]} body={[230, 370, 410, 222]} />
-        <StageCard stage={s[3]} title={[749, 743, 420, 40]} body={[745, 784, 414, 222]} />
-      </Frame>
+      <StagesSlide circle="right" letter="ב׳" part={p.parts[1]}>
+        <StageCard n={3} stage={s[2]} x={b.first} />
+        <StageCard n={4} stage={s[3]} x={b.second} />
+      </StagesSlide>
 
       {/* 5 – stage 05 and what we need from the client */}
-      <Frame bg="/slides/slide5.png">
-        <PartLabel letter="ג׳" name={p.parts[2]} x={130} y={800} w={520} h={120} size={42} />
-        <StageCard stage={s[4]} title={[856, 375, 416, 40]} body={[862, 416, 404, 240]} />
-        <Box x={1440} y={712} w={372} h={288} size={23} className="lines" watch={linesKey(p.requirements.intro, p.requirements.bullets)}>
+      <StagesSlide circle="left" letter="ג׳" part={p.parts[2]}>
+        <StageCard n={5} stage={s[4]} x={a.first} />
+        <CardShell x={a.second} color={C.tomato} dashed />
+        <div className="badge flag" style={{ left: badgeCenter(a.second)[0] - BADGE_D / 2, top: CARD_Y - BADGE_D / 2, width: BADGE_D, height: BADGE_D }} aria-hidden="true">
+          <svg width="62" height="62" viewBox="0 0 48 48">
+            <path d="M14 42V7" stroke={C.ink} strokeWidth="4" strokeLinecap="round" />
+            <path d="M16 9h22l-6 8 6 8H16z" fill={C.tomato} />
+          </svg>
+        </div>
+        <div className="card-title static" style={{ left: a.second + 40, top: CARD_Y + 84, width: CARD_W - 80 }}>
+          מה נדרש מכם
+        </div>
+        <Box
+          x={a.second + 40}
+          y={CARD_Y + 150}
+          w={CARD_W - 80}
+          h={CARD_H - 150 - 34}
+          size={30}
+          min={15}
+          className="lines"
+          watch={linesKey(p.requirements.intro, p.requirements.bullets)}
+        >
           <Lines intro={p.requirements.intro} bullets={p.requirements.bullets} />
         </Box>
-      </Frame>
+      </StagesSlide>
 
-      {/* 6 – scope: the five parts, no hours */}
-      <Frame bg="/slides/slide6.png">
-        <Box x={225} y={4} w={1493} h={90} size={69} min={40} style={{ fontWeight: 800, color: "#20caff", textAlign: "center", letterSpacing: "-0.01em" }} watch="title">
+      {/* 6 – scope: the five stages in short, no hours */}
+      <Frame tone="dark">
+        <Waves color={C.ink3} rows={[60, 200, 880, 960, 1040]} amp={30} len={300} />
+        <Logo light />
+        <Box x={380} y={34} w={1160} h={94} size={66} min={40} className="scope-title on-dark" watch="title">
           שלבי העבודה – היקף ההצעה
         </Box>
-        <Box x={229} y={98} w={1493} h={72} size={32} min={20} className="on-dark" style={{ color: "#fff", textAlign: "center", lineHeight: 1.35 }} watch={p.scopeSubtitle}>
-          {p.scopeSubtitle ? RLM + p.scopeSubtitle : <Skel widths={[60]} />}
+        <Box x={260} y={138} w={1400} h={84} size={32} min={20} className="scope-sub on-dark" watch={p.scopeSubtitle}>
+          <div style={{ width: "100%" }}>{p.scopeSubtitle ? RLM + p.scopeSubtitle : <Skel widths={[60]} />}</div>
         </Box>
         {s.map((st, i) => (
-          <div key={i}>
-            <Box x={SCOPE_CARD_X[i] + 20} y={318} w={240} h={96} size={30} min={20} style={{ fontWeight: 700, color: "#112f8d", lineHeight: 1.25, textAlign: "right" }} watch={st.shortTitle}>
-              {st.shortTitle || <Skel widths={[80]} />}
+          <Fragment key={i}>
+            <div className="paper-card" style={{ left: SCOPE_X[i], top: SCOPE_Y, width: SCOPE_W, height: SCOPE_H }}>
+              <span className="edge" style={{ background: STAGE_COLORS[i].bg }} />
+            </div>
+            <Badge n={i + 1} x={SCOPE_X[i] + SCOPE_W - 72} y={SCOPE_Y + 86} d={84} />
+            <Box x={SCOPE_X[i] + 28} y={SCOPE_Y + 150} w={SCOPE_W - 56} h={96} size={34} min={20} className="scope-card-title" watch={st.shortTitle}>
+              {st.shortTitle ? RLM + st.shortTitle : <Skel widths={[80]} />}
             </Box>
-            <Box x={SCOPE_CARD_X[i] + 20} y={430} w={240} h={320} size={21} min={15} style={{ color: "#122359", lineHeight: 1.45, textAlign: "right" }} watch={st.summary}>
+            <Box x={SCOPE_X[i] + 28} y={SCOPE_Y + 262} w={SCOPE_W - 56} h={SCOPE_H - 262 - 28} size={28} min={15} className="scope-card-text" watch={st.summary}>
               {st.summary ? RLM + st.summary : <Skel widths={[90, 80, 85, 60]} />}
             </Box>
-          </div>
+          </Fragment>
         ))}
-        <Box x={250} y={822} w={416} h={104} size={52} min={26} className="on-dark" style={pillStyle} watch="count">
-          <div style={{ fontWeight: 700, lineHeight: 1.1 }}>5 שלבים</div>
-          <div style={{ fontSize: "0.52em", fontWeight: 400, marginTop: 4 }}>היקף הפרויקט</div>
+        <div className="pill mint" style={{ left: 250, top: 862, width: 440, height: 124 }} />
+        <Box x={262} y={872} w={416} h={104} size={52} min={26} className="pill-text" style={{ color: C.ink }} watch="count">
+          <div className="big">5 שלבים</div>
+          <div className="small">היקף הפרויקט</div>
         </Box>
-        <Box x={1262} y={820} w={416} h={104} size={46} min={24} className="on-dark" style={pillStyle} watch={p.checkpoint}>
-          <div style={{ fontWeight: 800, lineHeight: 1.1, letterSpacing: "-0.02em" }}>{p.checkpoint || "—"}</div>
-          <div style={{ fontSize: "0.6em", fontWeight: 400, marginTop: 4 }}>נקודת בקרה</div>
+        <div className="pill tomato" style={{ left: 1230, top: 862, width: 440, height: 124 }} />
+        <Box x={1242} y={872} w={416} h={104} size={46} min={24} className="pill-text on-dark" style={{ color: "#FFFFFF" }} watch={p.checkpoint}>
+          <div className="big">{p.checkpoint ? RLM + p.checkpoint : "—"}</div>
+          <div className="small">נקודת בקרה</div>
         </Box>
       </Frame>
     </>
@@ -299,7 +613,10 @@ export function PlanText({ plan }: { plan: Plan | null }) {
         s.title ? (
           <div className="stage" key={i}>
             <h3>
-              <span className="num">{String(i + 1).padStart(2, "0")}</span> {s.title}
+              <span className="num" style={{ background: STAGE_COLORS[i].small ?? STAGE_COLORS[i].bg, color: STAGE_COLORS[i].ink }}>
+                {String(i + 1).padStart(2, "0")}
+              </span>{" "}
+              {s.title}
             </h3>
             {s.intro && <p>{s.intro}</p>}
             <ul>{s.bullets.map((b, j) => <li key={j}>{b}</li>)}</ul>
@@ -325,25 +642,3 @@ export function PlanText({ plan }: { plan: Plan | null }) {
     </section>
   );
 }
-
-const pillStyle: React.CSSProperties = {
-  color: "#fff",
-  textAlign: "center",
-  display: "flex",
-  flexDirection: "column",
-  alignItems: "center",
-  justifyContent: "center",
-};
-
-const EMPTY_STAGE: Stage = { title: "", shortTitle: "", intro: "", bullets: [], goal: "", summary: "" };
-
-export const EMPTY_PLAN: Plan = {
-  clientName: "",
-  currentProcess: { intro: "", bullets: [] },
-  solution: { title: "", intro: "", bullets: [], result: "" },
-  parts: ["", "", ""],
-  stages: [EMPTY_STAGE, EMPTY_STAGE, EMPTY_STAGE, EMPTY_STAGE, EMPTY_STAGE],
-  requirements: { intro: "", bullets: [] },
-  scopeSubtitle: "",
-  checkpoint: "",
-};

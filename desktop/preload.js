@@ -5,7 +5,7 @@ contextBridge.exposeInMainWorld("live", {
   setConfig: (cfg) => ipcRenderer.invoke("config:set", cfg),
   listHistory: () => ipcRenderer.invoke("history:list"),
   saveHistory: (entry) => ipcRenderer.invoke("history:save", entry),
-  api: (method, route, body) => ipcRenderer.invoke("api", { method, route, body }),
+  api: (method, route, body, timeoutMs) => ipcRenderer.invoke("api", { method, route, body, timeoutMs }),
   uploadAudio: (payload) => ipcRenderer.invoke("audio:upload", payload),
   openExternal: (url) => ipcRenderer.invoke("open-external", url),
   copy: (text) => ipcRenderer.invoke("clipboard:write", text),

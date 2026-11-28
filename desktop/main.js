@@ -144,7 +144,7 @@ function httpMessage(status, serverError) {
   return serverError || `שגיאת שרת ${status}`;
 }
 
-async function api(method, route, body) {
+async function api(method, route, body, timeoutMs) {
   const cfg = loadConfig();
   const base = String(cfg.serverUrl || "").replace(/\/+$/, "");
   if (!base) throw new Error("לא הוגדרה כתובת שרת");
@@ -154,7 +154,8 @@ async function api(method, route, body) {
       method,
       headers: { "content-type": "application/json", "x-app-token": cfg.appToken || "" },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(310_000), // the server's own limit is 300s
+      // The server's own limit is 300s. Quick lookups (the CRM client list) pass a shorter wait.
+      signal: AbortSignal.timeout(Math.min(310_000, Math.max(1000, Number(timeoutMs) || 310_000))),
     });
   } catch {
     throw new Error("אין חיבור לשרת. בודק שוב בעוד רגע.");
@@ -205,7 +206,7 @@ function createWindow() {
     show: false,
     title: "Pro Algorithm Live",
     icon: path.join(__dirname, "assets", "icon.png"),
-    backgroundColor: "#0b1040",
+    backgroundColor: "#f4ecd6",
     autoHideMenuBar: true,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -399,7 +400,7 @@ function setupIpc() {
   ipcMain.handle("config:set", (_e, cfg) => saveConfig(cfg));
   ipcMain.handle("history:list", () => loadHistory());
   ipcMain.handle("history:save", (_e, entry) => saveHistory(entry));
-  ipcMain.handle("api", (_e, { method, route, body }) => api(method, route, body));
+  ipcMain.handle("api", (_e, { method, route, body, timeoutMs }) => api(method, route, body, timeoutMs));
   ipcMain.handle("audio:upload", (_e, payload) => uploadAudio(payload));
   ipcMain.handle("open-external", (_e, url) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
