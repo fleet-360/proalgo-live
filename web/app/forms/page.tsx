@@ -15,7 +15,7 @@ export const metadata: Metadata = {
 export default async function FormsPage({ searchParams }: { searchParams: Promise<{ m?: string | string[] }> }) {
   const { m } = await searchParams;
   const key = Array.isArray(m) ? m[0] : m;
-  if (!verifyManageKey(key)) {
+  if (!(await verifyManageKey(key))) {
     return (
       <div className="center-msg">
         <div>

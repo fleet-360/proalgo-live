@@ -9,7 +9,7 @@ export const maxDuration = 300;
 
 /** Everything the forms manager shows: the organization's forms (in full) and which one is the default. */
 export async function GET(req: Request) {
-  const tenant = managerTenant(req);
+  const tenant = await managerTenant(req);
   if (!tenant) return expired();
   const templates = (await store.listTemplates(tenant)).sort((a, b) => a.createdAt - b.createdAt);
   return Response.json({ tenant, templates, defaultId: await defaultTemplateId(tenant, templates), hasWorkplan: hasWorkplan(tenant) }, noStore);
@@ -24,7 +24,7 @@ const MAX_BYTES = 3 * 1024 * 1024;
  */
 export async function POST(req: Request) {
   const deadline = Date.now() + (maxDuration - 15) * 1000;
-  const tenant = managerTenant(req);
+  const tenant = await managerTenant(req);
   if (!tenant) return expired();
   const body = (await req.json().catch(() => null)) as { file?: Partial<SourceFile>; notes?: unknown } | null;
   const f = body?.file;

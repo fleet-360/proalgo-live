@@ -2,7 +2,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const views = ["idle", "live", "ended", "settings"];
+const views = ["idle", "live", "ended", "settings", "login"];
 let currentView = "idle";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -758,7 +758,7 @@ async function finalizeSession(s) {
     }
     if (res.error) {
       // A temporary server or network problem: try a few more times before asking the salesperson.
-      if (errors++ < 3 && Date.now() < deadline && !/קוד הגישה|לא נמצאה/.test(res.error)) {
+      if (errors++ < 3 && Date.now() < deadline && !/להתחבר|לא נמצאה/.test(res.error)) {
         msg.textContent = "תקלה זמנית, מנסה שוב ליצור את הגרסה הסופית…";
         await sleep(10000);
         continue;
@@ -994,21 +994,18 @@ async function refreshHistoryNames(list) {
 async function openSettings() {
   cfg = await live.getConfig();
   $("cfg-server").value = cfg.serverUrl || "";
-  $("cfg-token").value = cfg.appToken || "";
+  renderAccount();
   $("cfg-email").value = cfg.salesEmail || "";
   $("cfg-every").value = cfg.analyzeEverySeconds || 120;
   $("cfg-mic").checked = !!cfg.micAlerts;
   $("cfg-login").checked = !!cfg.openAtLogin;
   $("version").textContent = `גרסה ${await live.version()} · מתעדכנת אוטומטית`;
-  $("token-needed").classList.toggle("hidden", !!cfg.appToken);
   show("settings");
-  if (!cfg.appToken) $("cfg-token").focus();
 }
 
 async function saveSettings() {
   cfg = await live.setConfig({
     serverUrl: $("cfg-server").value.trim().replace(/\/+$/, ""),
-    appToken: $("cfg-token").value.trim(),
     salesEmail: $("cfg-email").value.trim(),
     analyzeEverySeconds: Math.min(900, Math.max(30, Number($("cfg-every").value) || 120)),
     micAlerts: $("cfg-mic").checked,
@@ -1016,8 +1013,100 @@ async function saveSettings() {
   });
   show(currentView);
   if (currentView === "idle") {
-    loadClients(); // a new server, code or email changes what the CRM answers
-    loadForms(); // and a new code may belong to another organization
+    loadClients(); // a new server or email changes what the CRM answers
+    loadForms();
+  }
+}
+
+// ------------------------------------------------------------------
+// Signing in: a username and password from the admin. Apps installed with the old shared code keep it.
+// ------------------------------------------------------------------
+
+/** "Signed in as dana · ICON" in the settings, with the matching button. */
+function renderAccount() {
+  const line = $("account-line");
+  const btn = $("btn-logout");
+  if (cfg.userName) {
+    // <bdi> keeps a Latin username and a Hebrew organization name in the right order.
+    const bdi = (t) => Object.assign(document.createElement("bdi"), { textContent: t });
+    line.replaceChildren("מחובר בתור ", bdi(cfg.userName), ...(cfg.orgName ? [" · ", bdi(cfg.orgName)] : []));
+    btn.textContent = "התנתק";
+  } else if (cfg.appToken) {
+    line.textContent = "מחובר עם קוד גישה";
+    btn.textContent = "התחבר עם שם משתמש";
+  } else {
+    line.textContent = "לא מחובר";
+    btn.textContent = "התחבר";
+  }
+  btn.disabled = !!sess && !sess.ended;
+  btn.title = btn.disabled ? "אפשר להתנתק אחרי שהשיחה מסתיימת" : "";
+}
+
+function showLogin(message) {
+  $("login-server").value = cfg.serverUrl || "";
+  $("login-more").classList.toggle("hidden", !!cfg.serverUrl);
+  showError("login-error", message || null);
+  show("login");
+  (($("login-user").value ? $("login-pass") : $("login-user")) || {}).focus();
+}
+
+async function login() {
+  const username = $("login-user").value.trim();
+  const password = $("login-pass").value;
+  if (!username || !password) return showError("login-error", "צריך שם משתמש וסיסמה.");
+  const btn = $("btn-login");
+  btn.disabled = true;
+  btn.textContent = "מתחבר…";
+  showError("login-error", null);
+  try {
+    const server = $("login-server").value.trim().replace(/\/+$/, "");
+    if (server && server !== cfg.serverUrl) cfg = await live.setConfig({ serverUrl: server });
+    if (!cfg.serverUrl) throw new Error("חסרה כתובת השרת.");
+    const r = await live.api("POST", "/api/auth/login", { username, password }, 20000);
+    if (!r.token) throw new Error("השרת לא מכיר התחברות עם שם משתמש. פנו למנהל.");
+    cfg = await live.setConfig({ appToken: r.token, userName: r.username, orgName: r.orgName || "" });
+    $("login-pass").value = "";
+    clearClient();
+    show("idle");
+    renderHistory();
+    loadClients();
+    forms.loading = null;
+    loadForms();
+  } catch (e) {
+    showError("login-error", e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "התחבר";
+  }
+}
+
+async function logout() {
+  if (sess && !sess.ended) return;
+  if (cfg.userName) {
+    try {
+      await live.api("POST", "/api/auth/logout", {}, 8000);
+    } catch {
+      // Offline: the token stays valid on the server until the admin changes the password. Nothing else to do.
+    }
+  }
+  cfg = await live.setConfig({ appToken: "", userName: "", orgName: "" });
+  forms.list = [];
+  forms.supported = false;
+  renderForms();
+  $("login-user").value = "";
+  showLogin();
+}
+
+/** On start: still signed in? A deleted user or a new password lands on the sign-in screen. An older server has no /api/auth/me. */
+async function checkSignIn() {
+  try {
+    const me = await live.api("GET", "/api/auth/me", undefined, 9000);
+    if (me.orgName && me.orgName !== cfg.orgName) cfg = await live.setConfig({ orgName: me.orgName });
+  } catch (e) {
+    if (/להתחבר/.test(errText(e)) && !sess && currentView === "idle") {
+      if (cfg.userName) $("login-user").value = cfg.userName;
+      showLogin("החיבור פג. התחברו שוב.");
+    }
   }
 }
 
@@ -1143,6 +1232,13 @@ $("btn-history-more").addEventListener("click", () => {
 $("btn-settings").addEventListener("click", openSettings);
 $("btn-save").addEventListener("click", saveSettings);
 $("btn-cancel").addEventListener("click", () => show(currentView));
+$("btn-logout").addEventListener("click", logout);
+$("btn-login").addEventListener("click", login);
+for (const id of ["login-user", "login-pass", "login-server"]) {
+  $(id).addEventListener("keydown", (e) => {
+    if (e.key === "Enter") login();
+  });
+}
 
 // Clicking the "looks like you're on a call" notification starts listening right away.
 live.onPromptStart(({ autoStart } = {}) => {
@@ -1190,10 +1286,11 @@ live.onEndAndQuit(async () => {
   cfg = await live.getConfig();
   if (new URLSearchParams(location.search).has("selftest")) return runSelfTest();
   renderHistory();
-  if (!cfg.serverUrl || !cfg.appToken) openSettings();
+  if (!cfg.serverUrl || !cfg.appToken) showLogin();
   else {
     loadClients();
     loadForms();
+    checkSignIn();
   }
 })();
 

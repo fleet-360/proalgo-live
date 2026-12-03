@@ -1,7 +1,7 @@
 import { tenantOf, verifyManageKey } from "./tenant";
 
-/** The organization managing its forms: the signed key of the manager page (?m=), or the app's code. */
-export function managerTenant(req: Request): string | null {
+/** The organization managing its forms: the signed key of the manager page (?m=), or the app's sign-in. */
+export async function managerTenant(req: Request): Promise<string | null> {
   const key = new URL(req.url).searchParams.get("m");
   return key ? verifyManageKey(key) : req.headers.get("x-app-token") ? tenantOf(req) : null;
 }

@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
  * 409 when someone else saved it since updatedAt. Calls already started keep the version they started with.
  */
 export async function PUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const tenant = managerTenant(req);
+  const tenant = await managerTenant(req);
   if (!tenant) return expired();
   const { id } = await params;
   const current = await getTemplate(tenant, id);
@@ -30,7 +30,7 @@ export async function PUT(req: Request, { params }: { params: Promise<{ id: stri
 }
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const tenant = managerTenant(req);
+  const tenant = await managerTenant(req);
   if (!tenant) return expired();
   const { id } = await params;
   await store.deleteTemplate(tenant, id);

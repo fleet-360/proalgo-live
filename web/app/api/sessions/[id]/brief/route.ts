@@ -16,7 +16,7 @@ const TRANSCRIPT_CHARS = 12_000;
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   // The CRM secret is Pro Algorithm's: it reads Pro Algorithm's calls. An app code reads its own organization's.
-  const tenant = hasCrmSecret(req) ? MAIN_TENANT : tenantOf(req);
+  const tenant = hasCrmSecret(req) ? MAIN_TENANT : await tenantOf(req);
   if (!tenant) return unauthorized();
   const { id } = await params;
   const meta = await store.getMeta(id);

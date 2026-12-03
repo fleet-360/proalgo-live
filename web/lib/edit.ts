@@ -40,7 +40,7 @@ export async function sessionForEdit(req: Request, id: string): Promise<{ meta: 
  * A call is visible only to the organization it belongs to; to anyone else it does not exist.
  */
 export async function sessionForApp(req: Request, id: string): Promise<{ meta: SessionMeta; tenant: string } | { error: Response }> {
-  const tenant = tenantOf(req);
+  const tenant = await tenantOf(req);
   if (!tenant) return { error: Response.json({ error: "unauthorized" }, { status: 401 }) };
   const meta = await store.getMeta(id);
   if (!meta || tenantOfMeta(meta) !== tenant) return { error: Response.json({ error: "not found" }, { status: 404 }) };

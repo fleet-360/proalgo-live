@@ -19,7 +19,7 @@ export const maxDuration = 30;
  * fills the organization's default: for Pro Algorithm, the work plan, as always.
  */
 export async function POST(req: Request) {
-  const tenant = tenantOf(req);
+  const tenant = await tenantOf(req);
   if (!tenant) return unauthorized();
   const body = (await req.json().catch(() => ({}))) as { clientName?: unknown; crmClientId?: unknown; salesEmail?: unknown; templateId?: unknown };
   const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");

@@ -145,9 +145,11 @@
     <!-- settings -->
     <section class="view hidden" id="view-settings">
       <h2>הגדרות</h2>
-      <div class="banner hidden" id="token-needed">כדי להתחיל, הכנס את קוד הגישה שקיבלת ולחץ "שמור". צריך לעשות את זה רק פעם אחת.</div>
+      <div class="account">
+        <span id="account-line"></span>
+        <button type="button" id="btn-logout">התנתק</button>
+      </div>
       <label class="field"><span>כתובת השרת</span><input id="cfg-server" type="url" placeholder="https://your-app.vercel.app" dir="ltr" /></label>
-      <label class="field"><span>קוד גישה (APP_TOKEN)</span><input id="cfg-token" type="password" dir="ltr" /></label>
       <label class="field"><span>האימייל שלי</span><input id="cfg-email" type="email" placeholder="name@company.co.il" dir="ltr" autocomplete="off" /><span class="field-note">לפי האימייל האפליקציה מציעה את הלקוח שביומן שלך עכשיו.</span></label>
       <label class="field"><span>עדכון התוכנית כל (שניות)</span><input id="cfg-every" type="number" min="30" max="900" step="10" /></label>
       <label class="check"><input id="cfg-mic" type="checkbox" /> להציע הפעלה כשהמיקרופון נדלק</label>
@@ -157,6 +159,17 @@
         <button id="btn-cancel">ביטול</button>
       </div>
       <div class="muted small" id="version"></div>
+    </section>
+
+    <!-- login: a username and password from the admin -->
+    <section class="view hidden" id="view-login">
+      <h2>התחברות</h2>
+      <p class="hint">התחברו עם שם המשתמש והסיסמה שקיבלתם. צריך לעשות את זה רק פעם אחת במחשב הזה.</p>
+      <label class="field"><span>שם משתמש</span><input id="login-user" type="text" dir="ltr" autocomplete="username" spellcheck="false" /></label>
+      <label class="field"><span>סיסמה</span><input id="login-pass" type="password" dir="ltr" autocomplete="current-password" /></label>
+      <label class="field hidden" id="login-more"><span>כתובת השרת</span><input id="login-server" type="url" dir="ltr" placeholder="https://your-app.vercel.app" /></label>
+      <div class="error hidden" id="login-error" role="alert"></div>
+      <button class="primary big" id="btn-login">התחבר</button>
     </section>
 
     <script src="app.js"></script>

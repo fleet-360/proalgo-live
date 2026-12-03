@@ -11,7 +11,7 @@ export const maxDuration = 15;
  * { clients: [], suggested: null, available: false } and the app falls back to a free-text name.
  */
 export async function GET(req: Request) {
-  const tenant = tenantOf(req);
+  const tenant = await tenantOf(req);
   if (!tenant) return unauthorized();
   // The CRM is Pro Algorithm's: other organizations type the client's name.
   if (tenant !== MAIN_TENANT) return Response.json({ clients: [], suggested: null, available: false }, { headers: { "Cache-Control": "no-store" } });

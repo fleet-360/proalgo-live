@@ -12,7 +12,7 @@ export const maxDuration = 300;
  */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const deadline = Date.now() + (maxDuration - 15) * 1000;
-  const tenant = managerTenant(req);
+  const tenant = await managerTenant(req);
   if (!tenant) return expired();
   const { id } = await params;
   const current = await getTemplate(tenant, id);

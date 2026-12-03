@@ -60,8 +60,10 @@ function seedBuildToken() {
   } catch {
     overrides = {};
   }
-  if (overrides.appToken === buildToken) return;
-  overrides.appToken = buildToken;
+  // Once per build code: someone who signed in with a username (or signed out) keeps that after a restart.
+  if (overrides.seededToken === buildToken) return;
+  if (!overrides.userName) overrides.appToken = buildToken;
+  overrides.seededToken = buildToken;
   fs.mkdirSync(path.dirname(configPath()), { recursive: true });
   fs.writeFileSync(configPath(), JSON.stringify(overrides, null, 2));
 }
@@ -137,7 +139,7 @@ function applyLoginItem(cfg) {
 
 /** Hebrew message for an HTTP failure (the raw server text is technical English). */
 function httpMessage(status, serverError) {
-  if (status === 401) return "קוד הגישה שגוי (⚙ הגדרות)";
+  if (status === 401) return "צריך להתחבר שוב (⚙ הגדרות)";
   if (status === 404) return "השיחה לא נמצאה בשרת";
   if (status === 429) return "השרת עמוס כרגע, מנסה שוב";
   if (status >= 500) return "תקלה זמנית בשרת, מנסה שוב";

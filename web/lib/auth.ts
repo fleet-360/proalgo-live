@@ -2,9 +2,9 @@ import { safeEqual, tenantOf } from "./tenant";
 
 export { safeEqual };
 
-/** Desktop app requests carry an organization's access code in the x-app-token header (see tenant.ts). */
-export function isAuthorized(req: Request): boolean {
-  return tenantOf(req) !== null;
+/** Desktop app requests carry a user's sign-in token (or the old shared code) in the x-app-token header (see tenant.ts). */
+export async function isAuthorized(req: Request): Promise<boolean> {
+  return (await tenantOf(req)) !== null;
 }
 
 export function unauthorized() {
