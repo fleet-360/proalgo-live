@@ -140,6 +140,9 @@ class ChannelRecorder {
 
 let cfg = null;
 let sess = null; // the current call (see startSession)
+// Calls whose final version is still being built. They finish in the background, so the next call can start right away.
+const finishing = new Set();
+const syncBusy = () => live.setBusy(finishing.size > 0);
 let starting = false;
 
 // ------------------------------------------------------------------
@@ -482,6 +485,7 @@ async function startSession() {
     $("mic-muted").classList.add("hidden");
     $("call-ended-banner").classList.add("hidden");
     $("note-status").classList.add("hidden");
+    $("btn-end").disabled = false; // the previous call may still be finishing in the background
     $("timer").textContent = "00:00";
     $("next-update").textContent = "";
     updateQueueInfo(s);
@@ -702,42 +706,49 @@ function endSession() {
 
 async function finishCall(s) {
   s.finalizing = true;
-  live.setBusy(true);
+  finishing.add(s);
+  syncBusy();
   clearInterval(s.ticker);
   $("btn-end").disabled = true;
   s.recorders.forEach((r) => r.stop());
   $("mic-muted").classList.add("hidden");
   setStatus("מסיים…");
   $("ended-url").textContent = s.publicUrl;
-  $("ended-msg").textContent = `מתמלל את הדקות האחרונות ומכין את הגרסה הסופית של ${noun(s)}…`;
+  $("ended-msg").textContent = `מתמלל את הדקות האחרונות ומכין את הגרסה הסופית של ${noun(s)}… אפשר כבר להתחיל שיחה חדשה, זה ימשיך ברקע.`;
   $("btn-retry-final").classList.add("hidden");
-  $("btn-new").disabled = true;
-  $("btn-new").textContent = "מכין גרסה סופית…";
   show("ended");
 
   await sleep(400); // let the last chunks fire onstop
-  // Give queued uploads up to 90s to get through.
-  await Promise.race([Promise.allSettled([...s.inflight]), sleep(90000)]);
-  cleanupStreams(s);
-  await live.setRecording(false);
+  cleanupStreams(s); // the recorders are done with the mic and the computer sound
+  // Leave the tray's "recording" alone when the next call is already on.
+  if (!sess || sess === s || sess.ended) await live.setRecording(false);
 
-  // An update may still be running; the final pass needs the lock, so wait for it (up to 5 minutes).
-  for (let i = 0; i < 300 && s.analyzing; i++) await sleep(1000);
-  live.saveHistory({ id: s.id, endedAt: Date.now() });
-  await finalizeSession(s);
-
-  s.finalizing = false;
-  live.setBusy(false);
-  setStatus("מוכן");
-  $("btn-end").disabled = false;
-  $("btn-new").disabled = false;
-  $("btn-new").textContent = "שיחה חדשה";
-  takeCrmLaunch(); // "join the meeting" was clicked in the CRM while the final version was being built
+  try {
+    // Give queued uploads up to 90s to get through.
+    await Promise.race([Promise.allSettled([...s.inflight]), sleep(90000)]);
+    // An update may still be running; the final pass needs the lock, so wait for it (up to 5 minutes).
+    for (let i = 0; i < 300 && s.analyzing; i++) await sleep(1000);
+    live.saveHistory({ id: s.id, endedAt: Date.now() });
+    await finalizeSession(s);
+  } finally {
+    s.finalizing = false;
+    finishing.delete(s);
+    syncBusy();
+    if (s === sess) {
+      setStatus("מוכן");
+      $("btn-end").disabled = false;
+    } else if (currentView === "idle") {
+      renderHistory();
+    }
+  }
 }
 
 /** Asks the server for the final version, waiting while another update holds the lock. */
 async function finalizeSession(s) {
-  const msg = $("ended-msg");
+  // The salesperson may have moved on to the next call: then the end screen belongs to that one.
+  const here = () => s === sess;
+  const msg = { set textContent(t) { if (here()) $("ended-msg").textContent = t; } };
+  const offerRetry = () => here() && $("btn-retry-final").classList.remove("hidden");
   const deadline = Date.now() + 5 * 60 * 1000;
   let errors = 0;
   for (;;) {
@@ -754,7 +765,7 @@ async function finalizeSession(s) {
         continue;
       }
       msg.textContent = "הגרסה הסופית עדיין בעבודה. הקישור יתעדכן לבד, ואפשר לנסות שוב.";
-      $("btn-retry-final").classList.remove("hidden");
+      offerRetry();
       return;
     }
     if (res.error) {
@@ -766,7 +777,7 @@ async function finalizeSession(s) {
       }
       const reason = res.error.replace(/[,.]?\s*(מנסה שוב|בודק שוב בעוד רגע)\.?/, "");
       msg.textContent = `הגרסה הסופית לא נוצרה (${reason}). הקישור מציג את הגרסה האחרונה.`;
-      $("btn-retry-final").classList.remove("hidden");
+      offerRetry();
       return;
     }
     if (!res.plan) {
@@ -776,7 +787,7 @@ async function finalizeSession(s) {
           : "לא נקלט מספיק דיבור עסקי כדי לבנות תוכנית. כדאי לבדוק את המיקרופון ואת הקליטה של הלקוח.";
       return;
     }
-    if (res.insights) renderInsights(res.insights, res.progress);
+    if (res.insights && here()) renderInsights(res.insights, res.progress);
     rememberPlanName(s, res.plan);
     live.saveHistory({ id: s.id, final: true });
     msg.textContent =
@@ -792,15 +803,17 @@ function retryFinal() {
   if (!s || s.finalizing) return;
   s.endPromise = (async () => {
     s.finalizing = true;
-    live.setBusy(true);
+    finishing.add(s);
+    syncBusy();
     $("btn-retry-final").classList.add("hidden");
-    $("btn-new").disabled = true;
     $("ended-msg").textContent = "מנסה שוב ליצור את הגרסה הסופית…";
-    await finalizeSession(s);
-    s.finalizing = false;
-    live.setBusy(false);
-    $("btn-new").disabled = false;
-    takeCrmLaunch();
+    try {
+      await finalizeSession(s);
+    } finally {
+      s.finalizing = false;
+      finishing.delete(s);
+      syncBusy();
+    }
   })();
 }
 
@@ -1215,8 +1228,8 @@ $("btn-open2").addEventListener("click", () => sess && live.openExternal(sess.pu
 $("btn-edit").addEventListener("click", () => sess && openEdit(sess, $("btn-edit")));
 $("btn-edit2").addEventListener("click", () => sess && openEdit(sess, $("btn-edit2")));
 $("btn-new").addEventListener("click", () => {
-  if (sess && sess.finalizing) return;
-  sess = null;
+  sess = null; // a call still finishing carries on in the background
+  setStatus("מוכן");
   clearClient();
   $("mic-banner").classList.add("hidden");
   showError("idle-error", null);
@@ -1245,9 +1258,10 @@ for (const id of ["login-user", "login-pass", "login-server"]) {
 
 // Clicking the "looks like you're on a call" notification starts listening right away.
 live.onPromptStart(({ autoStart } = {}) => {
-  // Still on the previous call's end screen: a new call can start once its final version is done.
-  if (autoStart && currentView === "ended" && !(sess && sess.finalizing)) {
+  // Still on the previous call's end screen: the new call starts now, the previous one finishes in the background.
+  if (autoStart && currentView === "ended") {
     sess = null;
+    setStatus("מוכן");
     clearClient();
     showError("idle-error", null);
     show("idle");
@@ -1265,11 +1279,11 @@ live.onPromptStart(({ autoStart } = {}) => {
 let launching = false;
 async function takeCrmLaunch() {
   if (launching || currentView === "login") return;
-  if (currentView === "ended" && sess && sess.finalizing) return; // the previous call's final version comes first
   const req = await live.takeLaunch();
   if (!req) return;
   if (currentView === "ended") {
     sess = null;
+    setStatus("מוכן");
     showError("idle-error", null);
     show("idle");
     renderHistory();
@@ -1313,6 +1327,8 @@ live.onCallMaybeEnded(() => {
 live.onEndAndQuit(async () => {
   try {
     if (sess) await endSession(); // also waits for a call that is already finishing
+    // and for earlier calls still finishing in the background
+    await Promise.allSettled([...finishing].map((x) => x.endPromise));
   } finally {
     live.quit();
   }
