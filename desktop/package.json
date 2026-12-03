@@ -1,7 +1,7 @@
 {
   "name": "proalgo-live",
   "productName": "Pro Algorithm Live",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Listens to sales calls and builds the work plan live",
   "author": "Pro Algorithm",
   "main": "main.js",
@@ -32,7 +32,9 @@
     "protocols": [
       {
         "name": "Pro Algorithm Live",
-        "schemes": ["proalgo-live"]
+        "schemes": [
+          "proalgo-live"
+        ]
       }
     ],
     "win": {
