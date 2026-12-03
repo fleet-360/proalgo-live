@@ -492,8 +492,10 @@ function ManualForm({ plan, change }: { plan: Plan; change: (fn: (p: Plan) => vo
 
 const EXAMPLES = ["תקצר את שלב 2", "תוסיף דרישה: גישה למערכת הקיימת", "תנסח את התוצאה פשוט יותר"];
 
-function Chat({
+export function Chat({
   panelId,
+  examples = EXAMPLES,
+  noun = "התוכנית",
   chat,
   pending,
   error,
@@ -512,6 +514,9 @@ function Chat({
   disabled: boolean;
   dirty: boolean;
   onSend: (text: string) => void;
+  examples?: string[];
+  /** What is being edited, in the chat's sentences ("התוכנית", "הטופס"). */
+  noun?: string;
 }) {
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -524,9 +529,9 @@ function Chat({
       <div className="chat-list" ref={list} aria-live="polite">
         {!chat.length && !pending && (
           <div className="chat-empty">
-            כותבים כאן מה לשנות, וה-AI מעדכן את כל התוכנית. אפשר לבטל כל שינוי בכפתור &quot;ביטול השינוי האחרון&quot;.
+            כותבים כאן מה לשנות, וה-AI מעדכן את {noun === "התוכנית" ? "כל התוכנית" : noun}. אפשר לבטל כל שינוי בכפתור &quot;ביטול השינוי האחרון&quot;.
             <div className="examples">
-              {EXAMPLES.map((ex) => (
+              {examples.map((ex) => (
                 <button key={ex} type="button" className="btn small" onClick={() => setText(ex)} disabled={disabled}>
                   {ex}
                 </button>
@@ -543,13 +548,13 @@ function Chat({
           <>
             <div className="msg user">{pending}</div>
             <div className="msg assistant pending" role="status">
-              ה-AI עורך את התוכנית<span className="dots" />
+              ה-AI עורך את {noun}<span className="dots" />
             </div>
           </>
         )}
         {error && (
           <div className="notice error" role="alert" style={{ margin: 0 }}>
-            {error.text} התוכנית לא השתנתה.
+            {error.text} {noun} לא {noun === "התוכנית" ? "השתנתה" : "השתנה"}.
             {error.tech && <span className="tech">{error.tech}</span>}
             <div className="row">
               <button type="button" className="btn small" onClick={() => onSend(error.message)} disabled={disabled}>
@@ -571,8 +576,8 @@ function Chat({
           className="inp"
           rows={2}
           value={text}
-          placeholder="מה לשנות בתוכנית?"
-          aria-label="מה לשנות בתוכנית"
+          placeholder={`מה לשנות ב${noun.slice(1)}?`}
+          aria-label={`מה לשנות ב${noun.slice(1)}`}
           disabled={disabled}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {

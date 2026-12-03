@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { safeEqual } from "./auth";
 import { crmLinkSession } from "./crm";
-import { EMPTY_PLAN, type ChatMessage, type EditState, type Plan, type SessionMeta } from "./schema";
+import type { FormValues } from "./form-types";
+import { EMPTY_PLAN, isFormSession, type ChatMessage, type EditState, type Plan, type SessionMeta } from "./schema";
 import { store } from "./store";
+import { tenantOf, tenantOfMeta } from "./tenant";
 
 /** How many earlier versions "undo" can go back, and how much of the AI chat is kept. */
 export const HISTORY_MAX = 10;
@@ -33,6 +35,18 @@ export async function sessionForEdit(req: Request, id: string): Promise<{ meta: 
   return { meta };
 }
 
+/**
+ * The session behind a desktop-app request (/api/sessions/...), or the error response to send.
+ * A call is visible only to the organization it belongs to; to anyone else it does not exist.
+ */
+export async function sessionForApp(req: Request, id: string): Promise<{ meta: SessionMeta; tenant: string } | { error: Response }> {
+  const tenant = await tenantOf(req);
+  if (!tenant) return { error: Response.json({ error: "unauthorized" }, { status: 401 }) };
+  const meta = await store.getMeta(id);
+  if (!meta || tenantOfMeta(meta) !== tenant) return { error: Response.json({ error: "not found" }, { status: 404 }) };
+  return { meta, tenant };
+}
+
 /** The plan the salesperson edits: never null, and it carries the name shown on the page. */
 export function planForEdit(meta: SessionMeta): Plan {
   const plan = meta.plan ?? EMPTY_PLAN;
@@ -40,7 +54,21 @@ export function planForEdit(meta: SessionMeta): Plan {
 }
 
 export function editPayload(meta: SessionMeta, edit: EditState) {
+  if (isFormSession(meta)) {
+    return {
+      kind: "form" as const,
+      form: meta.form,
+      values: meta.values ?? {},
+      version: meta.version,
+      clientName: meta.clientName,
+      status: meta.status,
+      updatedAt: meta.updatedAt,
+      chat: edit.chat,
+      canUndo: edit.history.length > 0,
+    };
+  }
   return {
+    kind: "workplan" as const,
     plan: planForEdit(meta),
     hasPlan: !!meta.plan,
     version: meta.version,
@@ -88,10 +116,36 @@ export async function commitEdit(input: {
   if (input.chat?.length) edit.chat = [...edit.chat, ...input.chat].slice(-CHAT_MAX);
   meta.plan = plan;
   meta.clientName = plan.clientName;
+  await finishCommit(meta, edit, input.note);
+}
+
+/** The same as commitEdit, for a form call: replaces the answers (and the name in the page's title). */
+export async function commitFormEdit(input: {
+  meta: SessionMeta;
+  edit: EditState;
+  values: FormValues;
+  clientName: string;
+  label: string;
+  /** Note for the analyzer of a call that is still running (empty: none). */
+  note: string;
+  chat?: ChatMessage[];
+}): Promise<void> {
+  const { meta, edit } = input;
+  edit.history = [
+    ...edit.history,
+    { plan: null, values: meta.values ?? null, clientName: meta.clientName, label: input.label, at: Date.now() },
+  ].slice(-HISTORY_MAX);
+  if (input.chat?.length) edit.chat = [...edit.chat, ...input.chat].slice(-CHAT_MAX);
+  meta.values = input.values;
+  meta.clientName = input.clientName;
+  await finishCommit(meta, edit, input.note);
+}
+
+async function finishCommit(meta: SessionMeta, edit: EditState, note: string) {
   meta.version += 1;
   meta.updatedAt = Date.now();
   await Promise.all([store.saveMeta(meta), store.saveEdit(meta.id, edit)]);
-  if (input.note) await store.appendNote(meta.id, { t: Date.now() - meta.createdAt, text: input.note.slice(0, 2000), kind: "edit" });
+  if (note) await store.appendNote(meta.id, { t: Date.now() - meta.createdAt, text: note.slice(0, 2000), kind: "edit" });
 }
 
 /**

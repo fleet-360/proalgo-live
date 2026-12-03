@@ -1,8 +1,10 @@
 import { after } from "next/server";
-import { isAuthorized, publicOrigin, unauthorized } from "@/lib/auth";
+import { publicOrigin } from "@/lib/auth";
 import { analyze } from "@/lib/claude";
-import { linkSessionToCrm } from "@/lib/edit";
-import { hasBusinessContent, samePlan, type SessionMeta } from "@/lib/schema";
+import { linkSessionToCrm, sessionForApp } from "@/lib/edit";
+import { fillForm } from "@/lib/form-ai";
+import { progress, type FormValues } from "@/lib/form-types";
+import { hasBusinessContent, isFormSession, samePlan, type SessionMeta } from "@/lib/schema";
 import { store } from "@/lib/store";
 
 export const dynamic = "force-dynamic";
@@ -18,6 +20,25 @@ function relinkIfNeeded(req: Request, meta: SessionMeta) {
 /** Below this much transcript (and no notes) there is nothing to build a plan from yet. */
 const MIN_CHARS = 250;
 
+const hasValues = (v: FormValues | null | undefined) => !!v && Object.keys(v).length > 0;
+
+/**
+ * The analyze answer for a form call. `plan` carries only the name: apps from before forms read the client's
+ * name from it and treat a null plan as "nothing was understood".
+ */
+function formAnswer(meta: SessionMeta, extra: Record<string, unknown>) {
+  const values = meta.values ?? null;
+  return {
+    kind: "form",
+    version: meta.version,
+    values,
+    plan: hasValues(values) ? { clientName: meta.clientName } : null,
+    insights: meta.insights,
+    progress: meta.form ? progress(meta.form.spec, values) : null,
+    ...extra,
+  };
+}
+
 /**
  * Re-run Claude over the transcript and update the plan.
  * Body: { final?: boolean, force?: boolean }. final=true also ends the session.
@@ -25,30 +46,33 @@ const MIN_CHARS = 250;
  */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const deadline = Date.now() + (maxDuration - 15) * 1000;
-  if (!isAuthorized(req)) return unauthorized();
   const { id } = await params;
+  const app = await sessionForApp(req, id);
+  if ("error" in app) return app.error;
+  const meta = app.meta;
   const body = (await req.json().catch(() => ({}))) as { final?: boolean; force?: boolean };
   const final = !!body.final;
-
-  const meta = await store.getMeta(id);
-  if (!meta) return Response.json({ error: "not found" }, { status: 404 });
+  const isForm = isFormSession(meta);
 
   const [firstSegments, firstNotes] = await Promise.all([store.getSegments(id), store.getNotes(id)]);
   let segments = firstSegments;
   let notes = firstNotes;
   const nothingNew = segments.length === meta.analyzedSegments && notes.length === meta.analyzedNotes;
   if (nothingNew && !final && !body.force) {
+    if (isForm) return Response.json(formAnswer(meta, { skipped: true }));
     return Response.json({ skipped: true, version: meta.version, plan: meta.plan, insights: meta.insights });
   }
 
   const chars = segments.reduce((n, s) => n + s.text.length, 0);
-  if (!meta.plan && !notes.length && chars < MIN_CHARS) {
+  const hasSomething = isForm ? hasValues(meta.values) : !!meta.plan;
+  if (!hasSomething && !notes.length && chars < MIN_CHARS) {
     if (final) {
       meta.status = "ended";
       meta.updatedAt = Date.now();
       await store.saveMeta(meta);
       relinkIfNeeded(req, meta);
     }
+    if (isForm) return Response.json(formAnswer(meta, { skipped: true, reason: "too little transcript" }));
     return Response.json({ skipped: true, reason: "too little transcript", version: meta.version, plan: meta.plan });
   }
 
@@ -65,6 +89,33 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const start = current ?? meta;
     segments = nowSegments;
     notes = nowNotes;
+    if (isFormSession(start)) {
+      const result = await fillForm({
+        name: start.form.name,
+        spec: start.form.spec,
+        segments,
+        notes,
+        previous: start.values ?? null,
+        clientName: start.clientName,
+        final,
+        deadline,
+      });
+      const fresh = (await store.getMeta(id)) ?? start;
+      const changed = JSON.stringify(result.values) !== JSON.stringify(fresh.values ?? {});
+      if (changed) {
+        fresh.values = result.values;
+        fresh.version += 1;
+      }
+      fresh.insights = result.insights;
+      if (!fresh.clientName && result.clientName) fresh.clientName = result.clientName;
+      fresh.analyzedSegments = segments.length;
+      fresh.analyzedNotes = notes.length;
+      fresh.lastError = null;
+      fresh.updatedAt = Date.now();
+      if (final) fresh.status = "ended";
+      await store.saveMeta(fresh);
+      return Response.json(formAnswer(fresh, { changed, final }));
+    }
     const result = await analyze({ segments, notes, previous: start.plan, clientName: start.clientName, final, deadline });
     // Re-read: other fields may have changed while Claude was thinking.
     const fresh = (await store.getMeta(id)) ?? meta;

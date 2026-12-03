@@ -2,7 +2,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const views = ["idle", "live", "ended", "settings"];
+const views = ["idle", "live", "ended", "settings", "login"];
 let currentView = "idle";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -432,7 +432,9 @@ async function startSession() {
     closeClientList();
     const picked = crm.picked;
     const clientName = picked ? picked.name : $("client-name").value.trim();
+    if (forms.loading) await Promise.race([forms.loading, sleep(3000)]);
     const created = await live.api("POST", "/api/sessions", {
+      templateId: pickedFormId(),
       clientName,
       crmClientId: picked ? picked.id : undefined,
       salesEmail: String(cfg.salesEmail || "").trim() || undefined,
@@ -443,6 +445,8 @@ async function startSession() {
       id: created.id,
       publicUrl: created.publicUrl,
       editUrl: created.editUrl || "", // empty on a server from before editing existed
+      kind: created.kind === "form" ? "form" : "workplan",
+      formName: created.formName || "",
       start,
       audioCtx: new AudioContext(),
       chunkMs: Math.max(8, Number(cfg.chunkSeconds) || 20) * 1000,
@@ -463,6 +467,8 @@ async function startSession() {
       editUrl: s.editUrl,
       clientName: created.clientName || clientName,
       crmClientId: picked ? picked.id : undefined,
+      kind: s.kind,
+      formName: s.formName || undefined,
       startedAt: start,
     });
     addRecorder(s, mic, "sales");
@@ -480,6 +486,11 @@ async function startSession() {
     $("next-update").textContent = "";
     updateQueueInfo(s);
     $("public-url").textContent = s.publicUrl;
+    $("link-label").textContent = `הקישור ל${noun(s).slice(1)} (הועתק ללוח)`;
+    $("note").placeholder = `תיקון או מיקוד ל${noun(s).slice(1)}…`;
+    // A form: the private panel asks for what is still missing; there is no ROI to show.
+    $("ins-roi-group").classList.toggle("hidden", s.kind === "form");
+    $("ins-risks-title").textContent = s.kind === "form" ? "לא ברור או סותר, כדאי לוודא" : "סיכונים ודברים לא לפתח";
     const shownName = created.clientName || clientName;
     $("live-client").textContent = shownName ? `לקוח: ${shownName}${picked ? " · מקושר לכרטיס ב-CRM" : ""}` : "";
     $("live-client").classList.toggle("hidden", !shownName);
@@ -619,7 +630,7 @@ function tick() {
   $("timer").textContent = fmt(Date.now() - s.start);
   const every = Math.max(30, Number(cfg.analyzeEverySeconds) || 120) * 1000;
   const left = every - (Date.now() - s.lastAnalyze);
-  if (s.analyzing) $("next-update").textContent = "ה-AI מעדכן את התוכנית…";
+  if (s.analyzing) $("next-update").textContent = `ה-AI מעדכן את ${noun(s)}…`;
   else $("next-update").textContent = `עדכון הבא בעוד ${fmt(left)}`;
   if (left <= 0 && !s.analyzing) runAnalyze(false);
 }
@@ -639,13 +650,13 @@ async function runAnalyze(force) {
   try {
     const res = await live.api("POST", `/api/sessions/${s.id}/analyze`, { force: !!force });
     if (s !== sess) return;
-    if (res.insights) renderInsights(res.insights);
+    if (res.insights) renderInsights(res.insights, res.progress);
     rememberPlanName(s, res.plan);
     busy = res.status === 409;
-    if (res.error) showError("live-error", `עדכון התוכנית נכשל: ${res.error}`);
+    if (res.error) showError("live-error", `עדכון ${noun(s)} נכשל: ${res.error}`);
     else if (!busy) showError("live-error", null);
   } catch (e) {
-    if (s === sess) showError("live-error", `עדכון התוכנית נכשל: ${errText(e)}`);
+    if (s === sess) showError("live-error", `עדכון ${noun(s)} נכשל: ${errText(e)}`);
   } finally {
     s.analyzing = false;
     s.lastAnalyze = Date.now();
@@ -669,7 +680,7 @@ async function sendNote() {
     await live.api("POST", `/api/sessions/${s.id}/note`, { text });
     $("note").value = "";
     const ns = $("note-status");
-    ns.textContent = s.analyzing ? "ההערה תיכנס בעדכון שמיד אחרי העדכון הנוכחי" : "ההערה נשלחה, מעדכן את התוכנית…";
+    ns.textContent = s.analyzing ? "ההערה תיכנס בעדכון שמיד אחרי העדכון הנוכחי" : `ההערה נשלחה, מעדכן את ${noun(s)}…`;
     ns.classList.remove("hidden");
     runAnalyze(true);
   } catch (e) {
@@ -698,7 +709,7 @@ async function finishCall(s) {
   $("mic-muted").classList.add("hidden");
   setStatus("מסיים…");
   $("ended-url").textContent = s.publicUrl;
-  $("ended-msg").textContent = "מתמלל את הדקות האחרונות ומכין את הגרסה הסופית…";
+  $("ended-msg").textContent = `מתמלל את הדקות האחרונות ומכין את הגרסה הסופית של ${noun(s)}…`;
   $("btn-retry-final").classList.add("hidden");
   $("btn-new").disabled = true;
   $("btn-new").textContent = "מכין גרסה סופית…";
@@ -747,7 +758,7 @@ async function finalizeSession(s) {
     }
     if (res.error) {
       // A temporary server or network problem: try a few more times before asking the salesperson.
-      if (errors++ < 3 && Date.now() < deadline && !/קוד הגישה|לא נמצאה/.test(res.error)) {
+      if (errors++ < 3 && Date.now() < deadline && !/להתחבר|לא נמצאה/.test(res.error)) {
         msg.textContent = "תקלה זמנית, מנסה שוב ליצור את הגרסה הסופית…";
         await sleep(10000);
         continue;
@@ -758,13 +769,19 @@ async function finalizeSession(s) {
       return;
     }
     if (!res.plan) {
-      msg.textContent = "לא נקלט מספיק דיבור עסקי כדי לבנות תוכנית. כדאי לבדוק את המיקרופון ואת הקליטה של הלקוח.";
+      msg.textContent =
+        s.kind === "form"
+          ? "לא נקלט מספיק דיבור כדי למלא את הטופס. כדאי לבדוק את המיקרופון ואת הקליטה של הלקוח."
+          : "לא נקלט מספיק דיבור עסקי כדי לבנות תוכנית. כדאי לבדוק את המיקרופון ואת הקליטה של הלקוח.";
       return;
     }
-    if (res.insights) renderInsights(res.insights);
+    if (res.insights) renderInsights(res.insights, res.progress);
     rememberPlanName(s, res.plan);
     live.saveHistory({ id: s.id, final: true });
-    msg.textContent = "הגרסה הסופית מוכנה. זה הקישור לתוכנית, גם בשביל המתכנת.";
+    msg.textContent =
+      s.kind === "form"
+        ? `הגרסה הסופית מוכנה${res.progress ? ` (מולאו ${res.progress.filled} מתוך ${res.progress.total} שדות)` : ""}. זה הקישור לטופס המלא.`
+        : "הגרסה הסופית מוכנה. זה הקישור לתוכנית, גם בשביל המתכנת.";
     return;
   }
 }
@@ -812,11 +829,14 @@ function fillList(id, items) {
   }
 }
 
-function renderInsights(ins) {
+function renderInsights(ins, progress) {
   fillList("ins-questions", ins.questions);
   fillList("ins-roi", ins.roi);
   fillList("ins-risks", ins.risks);
-  const label = { low: "ביטחון נמוך", medium: "ביטחון בינוני", high: "ביטחון גבוה" }[ins.confidence] || "";
+  // A form shows how much of it is filled; the work plan shows how sure the AI is.
+  const label = progress
+    ? `מולאו ${progress.filled} מתוך ${progress.total} שדות`
+    : { low: "ביטחון נמוך", medium: "ביטחון בינוני", high: "ביטחון גבוה" }[ins.confidence] || "";
   $("confidence").textContent = label ? `· ${label}` : "";
 }
 
@@ -954,7 +974,7 @@ async function refreshHistoryNames(list) {
       try {
         const data = await live.api("GET", `/api/live/${h.id}`);
         const planName = (data.plan && data.plan.clientName) || data.clientName || "";
-        const final = data.status === "ended" && !!data.plan;
+        const final = data.status === "ended" && !!(data.plan || (data.values && Object.keys(data.values).length));
         if ((planName && planName !== h.planName) || (final && !h.final)) {
           await live.saveHistory({ id: h.id, planName, final: final || undefined });
           changed = true;
@@ -974,28 +994,193 @@ async function refreshHistoryNames(list) {
 async function openSettings() {
   cfg = await live.getConfig();
   $("cfg-server").value = cfg.serverUrl || "";
-  $("cfg-token").value = cfg.appToken || "";
+  renderAccount();
   $("cfg-email").value = cfg.salesEmail || "";
   $("cfg-every").value = cfg.analyzeEverySeconds || 120;
   $("cfg-mic").checked = !!cfg.micAlerts;
   $("cfg-login").checked = !!cfg.openAtLogin;
   $("version").textContent = `גרסה ${await live.version()} · מתעדכנת אוטומטית`;
-  $("token-needed").classList.toggle("hidden", !!cfg.appToken);
   show("settings");
-  if (!cfg.appToken) $("cfg-token").focus();
 }
 
 async function saveSettings() {
   cfg = await live.setConfig({
     serverUrl: $("cfg-server").value.trim().replace(/\/+$/, ""),
-    appToken: $("cfg-token").value.trim(),
     salesEmail: $("cfg-email").value.trim(),
     analyzeEverySeconds: Math.min(900, Math.max(30, Number($("cfg-every").value) || 120)),
     micAlerts: $("cfg-mic").checked,
     openAtLogin: $("cfg-login").checked,
   });
   show(currentView);
-  if (currentView === "idle") loadClients(); // a new server, code or email changes what the CRM answers
+  if (currentView === "idle") {
+    loadClients(); // a new server or email changes what the CRM answers
+    loadForms();
+  }
+}
+
+// ------------------------------------------------------------------
+// Signing in: a username and password from the admin. Apps installed with the old shared code keep it.
+// ------------------------------------------------------------------
+
+/** "Signed in as dana · ICON" in the settings, with the matching button. */
+function renderAccount() {
+  const line = $("account-line");
+  const btn = $("btn-logout");
+  if (cfg.userName) {
+    // <bdi> keeps a Latin username and a Hebrew organization name in the right order.
+    const bdi = (t) => Object.assign(document.createElement("bdi"), { textContent: t });
+    line.replaceChildren("מחובר בתור ", bdi(cfg.userName), ...(cfg.orgName ? [" · ", bdi(cfg.orgName)] : []));
+    btn.textContent = "התנתק";
+  } else if (cfg.appToken) {
+    line.textContent = "מחובר עם קוד גישה";
+    btn.textContent = "התחבר עם שם משתמש";
+  } else {
+    line.textContent = "לא מחובר";
+    btn.textContent = "התחבר";
+  }
+  btn.disabled = !!sess && !sess.ended;
+  btn.title = btn.disabled ? "אפשר להתנתק אחרי שהשיחה מסתיימת" : "";
+}
+
+function showLogin(message) {
+  $("login-server").value = cfg.serverUrl || "";
+  $("login-more").classList.toggle("hidden", !!cfg.serverUrl);
+  showError("login-error", message || null);
+  show("login");
+  (($("login-user").value ? $("login-pass") : $("login-user")) || {}).focus();
+}
+
+async function login() {
+  const username = $("login-user").value.trim();
+  const password = $("login-pass").value;
+  if (!username || !password) return showError("login-error", "צריך שם משתמש וסיסמה.");
+  const btn = $("btn-login");
+  btn.disabled = true;
+  btn.textContent = "מתחבר…";
+  showError("login-error", null);
+  try {
+    const server = $("login-server").value.trim().replace(/\/+$/, "");
+    if (server && server !== cfg.serverUrl) cfg = await live.setConfig({ serverUrl: server });
+    if (!cfg.serverUrl) throw new Error("חסרה כתובת השרת.");
+    const r = await live.api("POST", "/api/auth/login", { username, password }, 20000);
+    if (!r.token) throw new Error("השרת לא מכיר התחברות עם שם משתמש. פנו למנהל.");
+    cfg = await live.setConfig({ appToken: r.token, userName: r.username, orgName: r.orgName || "" });
+    $("login-pass").value = "";
+    clearClient();
+    show("idle");
+    renderHistory();
+    loadClients();
+    forms.loading = null;
+    loadForms();
+  } catch (e) {
+    showError("login-error", e);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "התחבר";
+  }
+}
+
+async function logout() {
+  if (sess && !sess.ended) return;
+  if (cfg.userName) {
+    try {
+      await live.api("POST", "/api/auth/logout", {}, 8000);
+    } catch {
+      // Offline: the token stays valid on the server until the admin changes the password. Nothing else to do.
+    }
+  }
+  cfg = await live.setConfig({ appToken: "", userName: "", orgName: "" });
+  forms.list = [];
+  forms.supported = false;
+  renderForms();
+  $("login-user").value = "";
+  showLogin();
+}
+
+/** On start: still signed in? A deleted user or a new password lands on the sign-in screen. An older server has no /api/auth/me. */
+async function checkSignIn() {
+  try {
+    const me = await live.api("GET", "/api/auth/me", undefined, 9000);
+    if (me.orgName && me.orgName !== cfg.orgName) cfg = await live.setConfig({ orgName: me.orgName });
+  } catch (e) {
+    if (/להתחבר/.test(errText(e)) && !sess && currentView === "idle") {
+      if (cfg.userName) $("login-user").value = cfg.userName;
+      showLogin("החיבור פג. התחברו שוב.");
+    }
+  }
+}
+
+// ------------------------------------------------------------------
+// What the call fills: the organization's forms (servers from before forms have none: the work plan, as always)
+// ------------------------------------------------------------------
+
+const forms = { list: [], defaultId: null, loading: null };
+const FORM_KEY = "pickedForm";
+
+/** What the call is filling, in the app's sentences. */
+const noun = (s) => (s && s.kind === "form" ? "הטופס" : "התוכנית");
+
+function pickedFormId() {
+  const sel = $("form-pick");
+  if (forms.list.length > 1) return sel.value || undefined;
+  return forms.list[0] ? forms.list[0].id : undefined;
+}
+
+function renderForms() {
+  const field = $("form-field");
+  field.classList.toggle("hidden", !forms.list.length && !forms.supported);
+  const sel = $("form-pick");
+  const one = $("form-one");
+  const many = forms.list.length > 1;
+  sel.classList.toggle("hidden", !many);
+  one.classList.toggle("hidden", many);
+  one.textContent = forms.list[0] ? forms.list[0].name : "עוד אין טופס. העלו אחד ב\"ניהול טפסים\".";
+  if (!many) return;
+  const keep = sel.value || localStorage.getItem(FORM_KEY);
+  sel.innerHTML = "";
+  for (const f of forms.list) {
+    const o = document.createElement("option");
+    o.value = f.id;
+    o.textContent = f.isDefault ? `${f.name} (ברירת מחדל)` : f.name;
+    sel.append(o);
+  }
+  sel.value = forms.list.some((f) => f.id === keep) ? keep : forms.defaultId || forms.list[0].id;
+}
+
+/** The forms this organization can fill. An older server has none, and the app works as it always did. Never throws. */
+function loadForms() {
+  if (forms.loading) return forms.loading;
+  forms.loading = (async () => {
+    try {
+      const conf = await live.getConfig();
+      if (!conf.serverUrl || !conf.appToken) return;
+      const data = await live.api("GET", "/api/templates", undefined, 9000);
+      forms.list = Array.isArray(data.templates) ? data.templates : [];
+      forms.defaultId = data.defaultId || null;
+      forms.supported = true;
+    } catch {
+      forms.list = [];
+      forms.supported = false;
+    } finally {
+      forms.loading = null;
+      renderForms();
+    }
+  })();
+  return forms.loading;
+}
+
+async function openFormsManager() {
+  const btn = $("btn-forms");
+  btn.disabled = true;
+  showError("idle-error", null);
+  try {
+    const { url } = await live.api("POST", "/api/templates/manage-link", {}, 15000);
+    live.openExternal(url);
+  } catch (e) {
+    showError("idle-error", `לא הצלחתי לפתוח את ניהול הטפסים: ${errText(e)}`);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 // ------------------------------------------------------------------
@@ -1035,8 +1220,11 @@ $("btn-new").addEventListener("click", () => {
   show("idle");
   renderHistory();
   loadClients();
+  loadForms();
 });
 $("history-search").addEventListener("input", renderHistory);
+$("form-pick").addEventListener("change", () => localStorage.setItem(FORM_KEY, $("form-pick").value));
+$("btn-forms").addEventListener("click", openFormsManager);
 $("btn-history-more").addEventListener("click", () => {
   historyAll = true;
   renderHistory();
@@ -1044,6 +1232,13 @@ $("btn-history-more").addEventListener("click", () => {
 $("btn-settings").addEventListener("click", openSettings);
 $("btn-save").addEventListener("click", saveSettings);
 $("btn-cancel").addEventListener("click", () => show(currentView));
+$("btn-logout").addEventListener("click", logout);
+$("btn-login").addEventListener("click", login);
+for (const id of ["login-user", "login-pass", "login-server"]) {
+  $(id).addEventListener("keydown", (e) => {
+    if (e.key === "Enter") login();
+  });
+}
 
 // Clicking the "looks like you're on a call" notification starts listening right away.
 live.onPromptStart(({ autoStart } = {}) => {
@@ -1064,7 +1259,10 @@ live.onPromptStart(({ autoStart } = {}) => {
 });
 // Back in the window after a while: the calendar may point at another client by now.
 window.addEventListener("focus", () => {
-  if (currentView === "idle" && !sess && !starting && Date.now() - crm.loadedAt > 60000) loadClients();
+  if (currentView === "idle" && !sess && !starting && Date.now() - crm.loadedAt > 60000) {
+    loadClients();
+    loadForms(); // a form added in the manager shows up when coming back to the app
+  }
 });
 live.onMicLevel(showMicLevel);
 $("btn-sound-settings").addEventListener("click", () => live.openSoundSettings());
@@ -1088,8 +1286,12 @@ live.onEndAndQuit(async () => {
   cfg = await live.getConfig();
   if (new URLSearchParams(location.search).has("selftest")) return runSelfTest();
   renderHistory();
-  if (!cfg.serverUrl || !cfg.appToken) openSettings();
-  else loadClients();
+  if (!cfg.serverUrl || !cfg.appToken) showLogin();
+  else {
+    loadClients();
+    loadForms();
+    checkSignIn();
+  }
 })();
 
 /** Records ~20s (uploading every chunk, even silence), ends the session, reports and quits. */

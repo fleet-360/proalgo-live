@@ -61,7 +61,7 @@ const SYSTEM = `אתה יועץ פיתוח בכיר בחברת Pro Algorithm, ש
 שלב: "ספריית פריטים חכמה" / "במקום לחפש בפרויקטים ישנים:" • סריקת כל הפרויקטים בשרת • חיפוש לפי קוד, סוג ומידות • משיכה לפרויקט חדש עם שמות נכונים / מטרה: "פריט דומה נמצא בפחות מדקה"
 מה נדרש: "כדי להתחיל מיד אנחנו צריכים:" • גישה לתיקיית הפרויקטים בשרת • פרויקט מלא נוסף מקצה לקצה • איש קשר לאישורים`;
 
-function mmss(ms: number) {
+export function mmss(ms: number) {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
@@ -76,7 +76,7 @@ export function formatTranscript(segs: Segment[]): string[] {
  * last *full* chunk is written once and then read by every later request; the one on the growing tail chunk
  * is a bonus. Live updates and chat edits build the same blocks, so they can read each other's cache.
  */
-function transcriptBlocksFor(lines: string[]): Anthropic.Beta.BetaTextBlockParam[] {
+export function transcriptBlocksFor(lines: string[]): Anthropic.Beta.BetaTextBlockParam[] {
   const CHUNK = 40;
   const blocks: Anthropic.Beta.BetaTextBlockParam[] = [];
   for (let i = 0; i < lines.length; i += CHUNK) {

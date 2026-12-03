@@ -1,5 +1,6 @@
-import { hasCrmSecret, isAuthorized, unauthorized } from "@/lib/auth";
-import { effectiveStatus } from "@/lib/schema";
+import { hasCrmSecret, unauthorized } from "@/lib/auth";
+import { effectiveStatus, isFormSession } from "@/lib/schema";
+import { MAIN_TENANT, tenantOf, tenantOfMeta } from "@/lib/tenant";
 import { store } from "@/lib/store";
 import { plainTranscript } from "@/lib/transcript";
 
@@ -14,10 +15,12 @@ const TRANSCRIPT_CHARS = 12_000;
  * Answer: { clientName, status, plan, insights, transcript, notes }.
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  if (!hasCrmSecret(req) && !isAuthorized(req)) return unauthorized();
+  // The CRM secret is Pro Algorithm's: it reads Pro Algorithm's calls. An app code reads its own organization's.
+  const tenant = hasCrmSecret(req) ? MAIN_TENANT : await tenantOf(req);
+  if (!tenant) return unauthorized();
   const { id } = await params;
   const meta = await store.getMeta(id);
-  if (!meta) return Response.json({ error: "not found" }, { status: 404 });
+  if (!meta || tenantOfMeta(meta) !== tenant) return Response.json({ error: "not found" }, { status: 404 });
   const [segments, notes, finalRequested] = await Promise.all([
     store.getSegments(id),
     store.getNotes(id),
@@ -29,6 +32,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       clientName: meta.clientName || meta.plan?.clientName || "",
       status: effectiveStatus(meta, finalRequested),
       plan: meta.plan,
+      ...(isFormSession(meta) ? { kind: "form", form: meta.form, values: meta.values ?? {} } : {}),
       insights: meta.insights,
       transcript: plainTranscript(segments, TRANSCRIPT_CHARS),
       // What the salesperson wrote during the call. Edits made on /edit are already in the plan itself.

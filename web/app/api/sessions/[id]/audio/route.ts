@@ -1,4 +1,4 @@
-import { isAuthorized, unauthorized } from "@/lib/auth";
+import { sessionForApp } from "@/lib/edit";
 import { store } from "@/lib/store";
 import { cleanTranscript, isJunk, transcribe } from "@/lib/stt";
 import type { Speaker } from "@/lib/schema";
@@ -11,10 +11,10 @@ export const maxDuration = 60;
  * speaker = "sales" (microphone) or "client" (computer sound).
  */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  if (!isAuthorized(req)) return unauthorized();
   const { id } = await params;
-  const meta = await store.getMeta(id);
-  if (!meta) return Response.json({ error: "not found" }, { status: 404 });
+  const app = await sessionForApp(req, id);
+  if ("error" in app) return app.error;
+  const meta = app.meta;
 
   const form = await req.formData();
   const file = form.get("file");

@@ -59,5 +59,5 @@ try {
 
 const exe = `ProAlgorithmLive-Setup-${version}.exe`;
 console.log(`\nPublished ${version} (signed): https://github.com/${REPO}/releases/tag/v${version}`);
-console.log("Installed apps update themselves. Public installer for new computers (asks for the access code once):");
+console.log("Installed apps update themselves. Public installer for new computers (asks to sign in once):");
 console.log(`https://github.com/${REPO}/releases/latest/download/${exe}`);

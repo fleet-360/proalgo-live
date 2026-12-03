@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BULLET_LIMITS, EMPTY_PLAN, EMPTY_STAGE } from "./plan-shape";
+import type { FormSpec, FormTheme, FormValues } from "./form-types";
 
 export { BULLET_LIMITS, EMPTY_PLAN };
 
@@ -107,7 +108,25 @@ export interface SessionMeta {
   crmError?: string | null;
   /** Secret of /edit/{id}?k=... Never sent to the public page. Sessions from before editing existed get one lazily. */
   editKey?: string;
+  /** The organization the call belongs to (see tenant.ts). Missing: "main", like every call from before. */
+  tenant?: string;
+  /** What the call fills: the built-in work plan (missing, like every call from before) or an organization's form. */
+  kind?: "workplan" | "form";
+  /** kind "form": the form as it was when the call started, so later changes to the template don't break this call's page. */
+  form?: SessionForm;
+  /** kind "form": the answers so far. */
+  values?: FormValues | null;
 }
+
+export interface SessionForm {
+  templateId: string;
+  name: string;
+  spec: FormSpec;
+  theme: FormTheme;
+}
+
+export const isFormSession = (meta: SessionMeta): meta is SessionMeta & { kind: "form"; form: SessionForm } =>
+  meta.kind === "form" && !!meta.form;
 
 /** One line in the "edit with AI" chat on /edit. "info" lines are written by the server (e.g. an undo). */
 export interface ChatMessage {
@@ -119,6 +138,8 @@ export interface ChatMessage {
 /** The plan as it was before an edit, kept for "undo". */
 export interface PlanVersion {
   plan: Plan | null;
+  /** Form calls: the answers before the edit (plan stays null). */
+  values?: FormValues | null;
   clientName: string;
   /** What the edit that replaced this version did (shown in the chat and passed to the analyzer on undo). */
   label: string;
