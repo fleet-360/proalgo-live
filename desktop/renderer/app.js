@@ -732,6 +732,7 @@ async function finishCall(s) {
   $("btn-end").disabled = false;
   $("btn-new").disabled = false;
   $("btn-new").textContent = "שיחה חדשה";
+  takeCrmLaunch(); // "join the meeting" was clicked in the CRM while the final version was being built
 }
 
 /** Asks the server for the final version, waiting while another update holds the lock. */
@@ -799,6 +800,7 @@ function retryFinal() {
     s.finalizing = false;
     live.setBusy(false);
     $("btn-new").disabled = false;
+    takeCrmLaunch();
   })();
 }
 
