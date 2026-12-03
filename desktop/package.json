@@ -29,6 +29,12 @@
       "renderer/**",
       "assets/**"
     ],
+    "protocols": [
+      {
+        "name": "Pro Algorithm Live",
+        "schemes": ["proalgo-live"]
+      }
+    ],
     "win": {
       "target": "nsis",
       "icon": "assets/icon.png"
