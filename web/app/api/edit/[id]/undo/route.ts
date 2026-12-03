@@ -18,7 +18,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const last = edit.history.pop();
     if (!last) return Response.json({ error: "nothing to undo", ...editPayload(meta, edit) }, { status: 409 });
 
-    meta.plan = last.plan;
+    if (meta.kind === "form") meta.values = last.values ?? null;
+    else meta.plan = last.plan;
     meta.clientName = last.clientName;
     meta.version += 1;
     meta.updatedAt = Date.now();
@@ -27,7 +28,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     if (meta.status === "live") {
       await store.appendNote(id, {
         t: Date.now() - meta.createdAt,
-        text: `איש המכירות ביטל את העריכה האחרונה שלו ("${last.label}"). היא כבר לא מחייבת, והתוכנית חזרה לגרסה שלפניה.`.slice(0, 2000),
+        text: `איש המכירות ביטל את העריכה האחרונה שלו ("${last.label}"). היא כבר לא מחייבת, ו${meta.kind === "form" ? "הטופס חזר" : "התוכנית חזרה"} לגרסה שלפניה.`.slice(0, 2000),
         kind: "edit",
       });
     }

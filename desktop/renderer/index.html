@@ -39,6 +39,14 @@
         </div>
         <div class="field-note hidden" id="client-note"></div>
       </div>
+      <div class="field hidden" id="form-field">
+        <label for="form-pick">מה ממלאים בשיחה</label>
+        <div class="form-row">
+          <select id="form-pick"></select>
+          <span class="form-one hidden" id="form-one"></span>
+          <button type="button" class="link-btn" id="btn-forms">ניהול טפסים</button>
+        </div>
+      </div>
       <button class="primary big" id="btn-start">התחל להקשיב לשיחה</button>
       <p class="hint">
         המערכת מקליטה את המיקרופון שלך ואת הסאונד של המחשב, כלומר את הלקוח ב-Zoom/Meet/Teams. עדיף לעבוד עם אוזניות. כדאי לעדכן את הלקוח שהשיחה מתומללת.
@@ -57,7 +65,7 @@
     <section class="view hidden" id="view-live">
       <div class="muted hidden" id="live-client"></div>
       <div class="linkbox">
-        <div class="linkbox-label">הקישור לתוכנית (הועתק ללוח)</div>
+        <div class="linkbox-label" id="link-label">הקישור לתוכנית (הועתק ללוח)</div>
         <div class="linkbox-url" id="public-url"></div>
         <div class="row">
           <button id="btn-copy">העתק קישור</button>
@@ -105,8 +113,8 @@
       <div class="panel" id="insights">
         <div class="panel-title">רק בשבילך <span class="muted" id="confidence"></span></div>
         <div class="ins-group"><h3>שאלות לשאול עכשיו</h3><ul id="ins-questions"><li class="muted">יופיע אחרי העדכון הראשון</li></ul></div>
-        <div class="ins-group"><h3>איפה ה-ROI</h3><ul id="ins-roi"></ul></div>
-        <div class="ins-group"><h3>סיכונים ודברים לא לפתח</h3><ul id="ins-risks"></ul></div>
+        <div class="ins-group" id="ins-roi-group"><h3>איפה ה-ROI</h3><ul id="ins-roi"></ul></div>
+        <div class="ins-group"><h3 id="ins-risks-title">סיכונים ודברים לא לפתח</h3><ul id="ins-risks"></ul></div>
       </div>
 
       <div class="panel">
@@ -121,7 +129,7 @@
     <!-- ended -->
     <section class="view hidden" id="view-ended">
       <h2>השיחה הסתיימה</h2>
-      <p id="ended-msg">מכין את הגרסה הסופית של התוכנית…</p>
+      <p id="ended-msg">מכין את הגרסה הסופית…</p>
       <div class="linkbox">
         <div class="linkbox-url" id="ended-url"></div>
         <div class="row">

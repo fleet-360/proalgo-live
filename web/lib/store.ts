@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Redis } from "@upstash/redis";
 import type { EditState, Note, Segment, SessionMeta } from "./schema";
+import type { Template } from "./templates";
 
 /**
  * Session storage. Uses Upstash Redis when configured (production on Vercel),
@@ -26,6 +27,12 @@ interface Store {
   /** Undo history and AI chat of /edit. Written only while holding the lock. */
   getEdit(id: string): Promise<EditState>;
   saveEdit(id: string, state: EditState): Promise<void>;
+  /** An organization's forms (see templates.ts). Kept forever, unlike sessions. */
+  listTemplates(tenant: string): Promise<Template[]>;
+  saveTemplate(t: Template): Promise<void>;
+  deleteTemplate(tenant: string, id: string): Promise<void>;
+  getDefaultTemplateId(tenant: string): Promise<string | null>;
+  setDefaultTemplateId(tenant: string, id: string): Promise<void>;
 }
 
 const TTL_SEC = 60 * 60 * 24 * 120; // keep sessions ~4 months
@@ -37,6 +44,8 @@ const k = {
   lock: (id: string) => `live:${id}:lock`,
   final: (id: string) => `live:${id}:final`,
   edit: (id: string) => `live:${id}:edit`,
+  templates: (tenant: string) => `tpl:${tenant}`,
+  defaultTemplate: (tenant: string) => `tpl:${tenant}:default`,
 };
 
 const emptyEdit = (): EditState => ({ history: [], chat: [] });
@@ -89,6 +98,22 @@ class RedisStore implements Store {
   async saveEdit(id: string, state: EditState) {
     await this.r.set(k.edit(id), state, { ex: TTL_SEC });
   }
+  async listTemplates(tenant: string) {
+    const all = (await this.r.hgetall<Record<string, string | Template>>(k.templates(tenant))) ?? {};
+    return Object.values(all).map((x) => (typeof x === "string" ? (JSON.parse(x) as Template) : x));
+  }
+  async saveTemplate(t: Template) {
+    await this.r.hset(k.templates(t.tenant), { [t.id]: JSON.stringify(t) });
+  }
+  async deleteTemplate(tenant: string, id: string) {
+    await this.r.hdel(k.templates(tenant), id);
+  }
+  async getDefaultTemplateId(tenant: string) {
+    return (await this.r.get<string>(k.defaultTemplate(tenant))) ?? null;
+  }
+  async setDefaultTemplateId(tenant: string, id: string) {
+    await this.r.set(k.defaultTemplate(tenant), id);
+  }
 }
 
 class MemoryStore implements Store {
@@ -98,6 +123,8 @@ class MemoryStore implements Store {
   private locks = new Map<string, { until: number; token: string }>();
   private finals = new Set<string>();
   private edits = new Map<string, EditState>();
+  private templates = new Map<string, Map<string, Template>>();
+  private defaults = new Map<string, string>();
   async getMeta(id: string) {
     const m = this.metas.get(id);
     return m ? structuredClone(m) : null;
@@ -140,6 +167,22 @@ class MemoryStore implements Store {
   async saveEdit(id: string, state: EditState) {
     this.edits.set(id, structuredClone(state));
   }
+  async listTemplates(tenant: string) {
+    return [...(this.templates.get(tenant)?.values() ?? [])].map((t) => structuredClone(t));
+  }
+  async saveTemplate(t: Template) {
+    if (!this.templates.has(t.tenant)) this.templates.set(t.tenant, new Map());
+    this.templates.get(t.tenant)!.set(t.id, structuredClone(t));
+  }
+  async deleteTemplate(tenant: string, id: string) {
+    this.templates.get(tenant)?.delete(id);
+  }
+  async getDefaultTemplateId(tenant: string) {
+    return this.defaults.get(tenant) ?? null;
+  }
+  async setDefaultTemplateId(tenant: string, id: string) {
+    this.defaults.set(tenant, id);
+  }
 }
 
 /** Upstash env names depend on the prefix chosen in Vercel (KV_, STORAGE_, ...), so fall back to a suffix match. */
@@ -170,4 +213,4 @@ function makeStore(): Store {
 // Survive Next.js dev hot reloads.
 const g = globalThis as unknown as { __liveStore?: Store };
 export const store: Store =
-  g.__liveStore && typeof g.__liveStore.getEdit === "function" ? g.__liveStore : (g.__liveStore = makeStore());
+  g.__liveStore && typeof g.__liveStore.listTemplates === "function" ? g.__liveStore : (g.__liveStore = makeStore());
