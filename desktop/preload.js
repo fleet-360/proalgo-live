@@ -22,4 +22,6 @@ contextBridge.exposeInMainWorld("live", {
   getMicLevel: () => ipcRenderer.invoke("mic:level"),
   onMicLevel: (fn) => ipcRenderer.on("mic-level", (_e, data) => fn(data)),
   openSoundSettings: () => ipcRenderer.invoke("open-sound-settings"),
+  takeLaunch: () => ipcRenderer.invoke("launch:take"),
+  onCrmLaunch: (fn) => ipcRenderer.on("crm-launch", () => fn()),
 });

@@ -1072,6 +1072,7 @@ async function login() {
     loadClients();
     forms.loading = null;
     loadForms();
+    takeCrmLaunch(); // the CRM's link opened the app before signing in
   } catch (e) {
     showError("login-error", e);
   } finally {
@@ -1257,6 +1258,39 @@ live.onPromptStart(({ autoStart } = {}) => {
   $("mic-banner").classList.remove("hidden");
   $("client-name").focus();
 });
+// "Join the meeting" in the CRM: start listening right away, with the meeting's client picked.
+// A request that comes while signing in waits for the sign-in; one during a call is dropped.
+let launching = false;
+async function takeCrmLaunch() {
+  if (launching || currentView === "login") return;
+  if (currentView === "ended" && sess && sess.finalizing) return; // the previous call's final version comes first
+  const req = await live.takeLaunch();
+  if (!req) return;
+  if (currentView === "ended") {
+    sess = null;
+    showError("idle-error", null);
+    show("idle");
+    renderHistory();
+  }
+  if (currentView !== "idle" || starting || (sess && !sess.ended)) return;
+  launching = true;
+  try {
+    clearClient();
+    await loadClients();
+    if (req.client) {
+      const client = crm.clients.find((c) => c.id === req.client) || { id: req.client, name: req.name || "לקוח מה-CRM", contact: "", phone: "" };
+      pickClient(client, `מה-CRM: ${req.subject && req.subject !== client.name ? `${req.subject} · ` : ""}פגישה עם ${client.name}`);
+    } else if (req.name) {
+      $("client-name").value = req.name;
+      renderClientNote();
+    }
+    await startSession();
+  } finally {
+    launching = false;
+  }
+}
+live.onCrmLaunch(takeCrmLaunch);
+
 // Back in the window after a while: the calendar may point at another client by now.
 window.addEventListener("focus", () => {
   if (currentView === "idle" && !sess && !starting && Date.now() - crm.loadedAt > 60000) {
@@ -1290,7 +1324,8 @@ live.onEndAndQuit(async () => {
   else {
     loadClients();
     loadForms();
-    checkSignIn();
+    await checkSignIn();
+    takeCrmLaunch(); // opened by the CRM's link
   }
 })();
 

@@ -36,6 +36,45 @@ let quitRequested = false;
 let sleepBlocker = null;
 let lastActivity = 0; // last call start/end, for choosing a quiet moment to update
 
+// ---------- started from the CRM ----------
+
+// The CRM's "join the meeting" button opens proalgo-live://start?client=<CRM client id>&name=&subject=&start=
+// (registered on the computer below and by the installer). The app shows itself and starts listening
+// with that client picked. The request waits here until the window is ready to take it.
+const SCHEME = "proalgo-live";
+let pendingLaunch = null;
+
+function parseLaunch(argv) {
+  const raw = (argv || []).find((a) => typeof a === "string" && a.toLowerCase().startsWith(`${SCHEME}://`));
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.hostname !== "start") return null;
+    const field = (k) => (u.searchParams.get(k) || "").trim().slice(0, 200);
+    return { client: field("client"), name: field("name"), subject: field("subject"), start: field("start") };
+  } catch {
+    return null;
+  }
+}
+
+function handleLaunch(req) {
+  if (!req) return;
+  pendingLaunch = { ...req, at: Date.now() };
+  updateLog(app, `crm launch ${JSON.stringify({ client: req.client, start: req.start })}`);
+  showWindow();
+  if (win) win.webContents.send("crm-launch");
+}
+
+function registerScheme() {
+  try {
+    // In development (electron .) Windows has to start electron.exe with the app's folder
+    if (process.defaultApp) app.setAsDefaultProtocolClient(SCHEME, process.execPath, [path.resolve(process.argv[1] || ".")]);
+    else app.setAsDefaultProtocolClient(SCHEME);
+  } catch (e) {
+    updateLog(app, `protocol registration failed: ${e.message}`);
+  }
+}
+
 // ---------- config ----------
 
 // config.build.json (not in git) can carry the access code for an installer that is handed out privately.
@@ -428,6 +467,12 @@ function setupIpc() {
     lastActivity = Date.now();
   });
   ipcMain.handle("app:version", () => app.getVersion());
+  // The CRM's request, once; a request older than two minutes (the app was busy signing in) is dropped
+  ipcMain.handle("launch:take", () => {
+    const req = pendingLaunch;
+    pendingLaunch = null;
+    return req && Date.now() - req.at < 120_000 ? req : null;
+  });
   ipcMain.handle("audio:log", (_e, msg) => audioLog(String(msg).slice(0, 500)));
   ipcMain.handle("mic:level", () => micLevel);
   ipcMain.handle("open-sound-settings", () => shell.openExternal("ms-settings:sound"));
@@ -448,13 +493,22 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", (_e, argv) => {
+    const launch = parseLaunch(argv);
+    if (launch) return handleLaunch(launch);
     updateLog(app, `second instance ${JSON.stringify(argv.slice(1))}`);
     if (argv.includes("--updated") || argv.includes("--hidden")) return; // relaunched by an update or by Windows at login
     showWindow();
   });
   app.setAppUserModelId(APP_ID);
+  // Started by the CRM's link while the app was not running
+  pendingLaunch = parseLaunch(process.argv);
+  if (pendingLaunch) {
+    pendingLaunch.at = Date.now();
+    startHidden = false;
+  }
   app.whenReady().then(() => {
     seedBuildToken();
+    registerScheme();
     const updated = consumeUpdateFlag(app);
     if (updated) startHidden = true; // restarted by an automatic update: stay in the tray
     applyLoginItem(loadConfig());
