@@ -1,4 +1,5 @@
-import type { Plan } from "./schema";
+import { DEFAULT_THEME, EMPTY_ANSWER, type FieldType, type FormField, type FormValues } from "./form-types";
+import type { Plan, SessionForm } from "./schema";
 
 /** Fictional sample content used by /demo to check the layout. */
 export const SAMPLE_PLAN: Plan = {
@@ -73,4 +74,40 @@ export const SAMPLE_PLAN: Plan = {
   },
   scopeSubtitle: "מערכת אוטומטית להצעות מחיר להובלות, מהוואטסאפ ועד PDF ללקוח",
   checkpoint: "אחרי שלב 02",
+};
+
+const field = (id: string, label: string, type: FieldType, extra: Partial<FormField> = {}): FormField => ({
+  id, label, type, options: [], allowOther: false, detailLabel: "", detailUnit: "", unit: "", hint: "", columns: [], rows: [], rowHints: [], instructions: "", ...extra,
+});
+
+/** A small form for /demo?form=1. */
+export const SAMPLE_FORM: SessionForm = {
+  templateId: "demo",
+  name: "שאלון אפיון",
+  spec: {
+    instructions: "",
+    sections: [
+      {
+        id: "a", letter: "A", title: "פרטי הפרויקט", caption: "PROJECT", note: "",
+        fields: [
+          field("name", "שם הפרויקט", "text"),
+          field("height", "גובה", "number", { unit: "מטר" }),
+          field("kind", "סוג המבנה", "choice", { options: ["מגורים", "משרדים", "מסחר"], allowOther: true }),
+        ],
+      },
+      {
+        id: "b", letter: "B", title: "דרישות", caption: "SCOPE", note: "",
+        fields: [field("needs", "מה צריך", "multi", { options: ["תכנון", "ייצור", "התקנה"] }), field("notes", "הערות", "longtext")],
+      },
+    ],
+  },
+  theme: { ...DEFAULT_THEME, title: "שאלון אפיון", eyebrow: "PROJECT QUESTIONNAIRE" },
+};
+
+export const SAMPLE_VALUES: FormValues = {
+  name: { ...EMPTY_ANSWER, text: "בניין לדוגמה" },
+  height: { ...EMPTY_ANSWER, text: "3.2" },
+  kind: { ...EMPTY_ANSWER, selected: ["משרדים"] },
+  needs: { ...EMPTY_ANSWER, selected: ["תכנון", "התקנה"] },
+  notes: { ...EMPTY_ANSWER, text: "הלקוח רוצה להתחיל מהקומה הראשונה, ולקבל הדמיה לפני הייצור." },
 };

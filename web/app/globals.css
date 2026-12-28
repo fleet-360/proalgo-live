@@ -1148,7 +1148,7 @@ textarea.inp {
   html { scroll-snap-type: none; }
   html, body { background: #fff; }
   .flash { animation: none !important; background: transparent !important; box-shadow: none !important; }
-  .topbar, .toast, .plan-text, .edit-pane.editor, .preview-head { display: none !important; }
+  .topbar, .toast, .pdf-btn, .plan-text, .edit-pane.editor, .preview-head { display: none !important; }
   .edit-page, .edit-split, .edit-pane, .pane-scroll { display: block !important; height: auto !important; overflow: visible !important; }
   .deck { display: flex !important; }
   .deck { padding: 0 !important; gap: 0 !important; max-width: none; }

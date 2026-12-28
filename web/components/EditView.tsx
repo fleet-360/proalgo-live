@@ -4,6 +4,7 @@ import { useCallback, useDeferredValue, useEffect, useId, useRef, useState } fro
 import { BULLET_LIMITS, EMPTY_PLAN, EMPTY_STAGE } from "@/lib/plan-shape";
 import type { ChatMessage, Plan, Stage } from "@/lib/schema";
 import { Deck, PlanText, STAGE_COLORS } from "./Deck";
+import { PdfButton } from "./PdfButton";
 
 /** What /api/edit/[id] answers (see lib/edit.ts). */
 export interface EditData {
@@ -252,6 +253,7 @@ export function EditView({ id, editKey, initial }: { id: string; editKey: string
           <div className="sub">Pro Algorithm · {live ? "השיחה עדיין פעילה, התוכנית ממשיכה להתעדכן ממנה" : "גרסה סופית"}</div>
         </div>
         <div className="top-actions">
+          <PdfButton id={id} className="btn" disabled={!!busy} before={async () => !dirty || (await save())} />
           <button type="button" className="btn" onClick={undo} disabled={!server.canUndo || !!busy}>
             {busy === "undo" ? "מבטל…" : "ביטול השינוי האחרון"}
           </button>

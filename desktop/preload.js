@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld("live", {
   uploadAudio: (payload) => ipcRenderer.invoke("audio:upload", payload),
   openExternal: (url) => ipcRenderer.invoke("open-external", url),
   copy: (text) => ipcRenderer.invoke("clipboard:write", text),
+  savePdf: (id) => ipcRenderer.invoke("pdf:save", id),
   setRecording: (value) => ipcRenderer.invoke("recording:set", value),
   setBusy: (value) => ipcRenderer.invoke("busy:set", value),
   version: () => ipcRenderer.invoke("app:version"),

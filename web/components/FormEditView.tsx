@@ -5,6 +5,7 @@ import { progress, type Answer, type FormValues } from "@/lib/form-types";
 import type { ChatMessage, SessionForm } from "@/lib/schema";
 import { Chat } from "./EditView";
 import { FormDoc } from "./FormDoc";
+import { PdfButton } from "./PdfButton";
 
 /** What /api/edit/[id] answers for a form call (see editPayload in lib/edit.ts). */
 export interface FormEditData {
@@ -230,6 +231,7 @@ export function FormEditView({ id, editKey, initial }: { id: string; editKey: st
           </div>
         </div>
         <div className="top-actions">
+          <PdfButton id={id} className="btn" disabled={!!busy} before={async () => !dirty || (await save())} />
           <button type="button" className="btn" onClick={undo} disabled={!server.canUndo || !!busy}>
             {busy === "undo" ? "מבטל…" : "ביטול השינוי האחרון"}
           </button>

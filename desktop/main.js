@@ -236,6 +236,38 @@ async function uploadAudio({ sessionId, speaker, t, buffer, mime }) {
   return { ok: true, ...data };
 }
 
+/**
+ * Saves the call's document as a PDF in the Downloads folder and shows it there.
+ * Never throws: returns { ok, error }.
+ */
+async function savePdf(id) {
+  const base = String(loadConfig().serverUrl || "").replace(/\/+$/, "");
+  try {
+    const res = await fetch(`${base}/api/live/${encodeURIComponent(String(id))}/pdf`, { signal: AbortSignal.timeout(70_000) });
+    if (!res.ok || !String(res.headers.get("content-type")).includes("pdf")) return { ok: false, error: `http ${res.status}` };
+    const sent = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get("content-disposition") || "");
+    const name = path.basename(sent ? decodeURIComponent(sent[1]) : "document.pdf").replace(/[\\/:*?"<>|]/g, " ");
+    const { name: stem, ext } = path.parse(name);
+    const data = Buffer.from(await res.arrayBuffer());
+    const dir = app.getPath("downloads");
+    // Like a browser: a second download gets "(1)" and never replaces the first.
+    for (let i = 0; ; i++) {
+      const file = path.join(dir, i ? `${stem} (${i})${ext}` : name);
+      try {
+        fs.writeFileSync(file, data, { flag: "wx" });
+      } catch (e) {
+        if (e.code === "EEXIST" && i < 200) continue;
+        throw e;
+      }
+      shell.showItemInFolder(file);
+      return { ok: true, file };
+    }
+  } catch (e) {
+    console.warn("pdf", e);
+    return { ok: false, error: e.message };
+  }
+}
+
 // ---------- window & tray ----------
 
 function createWindow() {
@@ -443,6 +475,7 @@ function setupIpc() {
   ipcMain.handle("history:save", (_e, entry) => saveHistory(entry));
   ipcMain.handle("api", (_e, { method, route, body, timeoutMs }) => api(method, route, body, timeoutMs));
   ipcMain.handle("audio:upload", (_e, payload) => uploadAudio(payload));
+  ipcMain.handle("pdf:save", (_e, id) => savePdf(id));
   ipcMain.handle("open-external", (_e, url) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
   });

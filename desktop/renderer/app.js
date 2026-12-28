@@ -910,6 +910,17 @@ async function openEdit(entry, btn) {
   live.openExternal(url);
 }
 
+/** Saves the call's document to the Downloads folder as a PDF; the button tells how it went. */
+async function savePdf(entry, btn) {
+  btn.disabled = true;
+  btn.textContent = "מכין PDF…";
+  const res = await live.savePdf(entry.id).catch(() => ({ ok: false }));
+  btn.disabled = false;
+  btn.textContent = res.ok ? "נשמר בהורדות ✓" : "ההורדה נכשלה";
+  setTimeout(() => (btn.textContent = PDF_LABEL), 2500);
+}
+const PDF_LABEL = "הורד PDF";
+
 function historyMeta(h) {
   const d = new Date(h.startedAt);
   const day = d.toLocaleDateString("he-IL", { weekday: "short", day: "numeric", month: "numeric" });
@@ -964,7 +975,10 @@ async function renderHistory() {
     const edit = document.createElement("button");
     edit.textContent = "עריכה";
     edit.addEventListener("click", () => openEdit(h, edit));
-    li.append(text, open, copy, edit);
+    const pdf = document.createElement("button");
+    pdf.textContent = PDF_LABEL;
+    pdf.addEventListener("click", () => savePdf(h, pdf));
+    li.append(text, open, pdf, copy, edit);
     ul.append(li);
   }
   if (!shown.length) {
@@ -1225,6 +1239,8 @@ $("btn-copy").addEventListener("click", () => sess && live.copy(sess.publicUrl))
 $("btn-open").addEventListener("click", () => sess && live.openExternal(sess.publicUrl));
 $("btn-copy2").addEventListener("click", () => sess && live.copy(sess.publicUrl));
 $("btn-open2").addEventListener("click", () => sess && live.openExternal(sess.publicUrl));
+$("btn-pdf").addEventListener("click", () => sess && savePdf(sess, $("btn-pdf")));
+$("btn-pdf2").addEventListener("click", () => sess && savePdf(sess, $("btn-pdf2")));
 $("btn-edit").addEventListener("click", () => sess && openEdit(sess, $("btn-edit")));
 $("btn-edit2").addEventListener("click", () => sess && openEdit(sess, $("btn-edit2")));
 $("btn-new").addEventListener("click", () => {

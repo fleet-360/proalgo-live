@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { progress, type FormValues } from "@/lib/form-types";
 import type { SessionForm } from "@/lib/schema";
 import { FormDoc } from "./FormDoc";
+import { PdfButton } from "./PdfButton";
 
 interface FormLiveState {
   status: "live" | "ended";
@@ -79,8 +80,9 @@ export function FormLiveView({ id, form, initial }: { id: string; form: SessionF
     <div className="fdoc-page">
       <div className="fdoc-progress">
         <span>{state.clientName}</span>
-        <span>
+        <span className="fdoc-tools">
           מולאו {p.filled} מתוך {p.total} שדות
+          <PdfButton id={id} />
         </span>
       </div>
       <FormDoc

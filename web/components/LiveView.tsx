@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Plan } from "@/lib/schema";
 import { Deck, PlanText } from "./Deck";
+import { PdfButton } from "./PdfButton";
 
 interface LiveState {
   status: "live" | "ended";
@@ -95,12 +96,15 @@ export function LiveView({ id, initial }: { id: string; initial: LiveState }) {
           <h1>תוכנית עבודה{name ? ` – ${name}` : ""}</h1>
           <div className="sub">Pro Algorithm · {live ? "נבנית תוך כדי השיחה" : "גרסה סופית"}</div>
         </div>
+        <div className="top-actions">
+          {state.plan && <PdfButton id={id} />}
         <span className={`chip ${live ? "" : "ended"}`}>
           <span className="dot" />
           {live
             ? "מתעדכן בזמן אמת"
             : `עודכן ${new Date(state.updatedAt).toLocaleDateString("he-IL", { timeZone: "Asia/Jerusalem" })}`}
         </span>
+        </div>
       </header>
       <main className="deck">
         <Deck plan={state.plan} clientName={name} />

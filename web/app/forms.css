@@ -497,6 +497,22 @@ button.fdoc-box {
   gap: 12px;
 }
 
+.fdoc-progress {
+  align-items: center;
+}
+
+@media screen and (max-width: 640px) {
+  .fdoc-progress {
+    padding: 8px 12px 0;
+  }
+}
+
+.fdoc-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 /* ---------- form edit page ---------- */
 
 .f-name {
