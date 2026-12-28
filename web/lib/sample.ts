@@ -109,5 +109,5 @@ export const SAMPLE_VALUES: FormValues = {
   height: { ...EMPTY_ANSWER, text: "3.2" },
   kind: { ...EMPTY_ANSWER, selected: ["משרדים"] },
   needs: { ...EMPTY_ANSWER, selected: ["תכנון", "התקנה"] },
-  notes: { ...EMPTY_ANSWER, text: "הלקוח רוצה להתחיל מהקומה הראשונה, ולקבל הדמיה לפני הייצור." },
+  notes: { ...EMPTY_ANSWER, text: "הלקוח רוצה להתחיל מהקומה הראשונה, ולקבל הדמיה לפני הייצור: תכנון → ייצור ✓" },
 };

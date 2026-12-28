@@ -1,4 +1,6 @@
 import { existsSync } from "node:fs";
+import { copyFile, mkdir } from "node:fs/promises";
+import path from "node:path";
 import puppeteer, { type Browser } from "puppeteer-core";
 
 /*
@@ -13,7 +15,11 @@ function chrome() {
   packed ??= (async () => {
     if (process.env.VERCEL) {
       const { default: chromium } = await import("@sparticuz/chromium");
-      return { executablePath: await chromium.executablePath(), args: chromium.args };
+      const executablePath = await chromium.executablePath();
+      // The server has almost no fonts. This one covers arrows and symbols the page's own fonts lack ("→", "✓").
+      await mkdir("/tmp/fonts", { recursive: true });
+      await copyFile(path.join(process.cwd(), "assets/fonts/DejaVuSans.ttf"), "/tmp/fonts/DejaVuSans.ttf").catch((e) => console.warn("pdf font", e));
+      return { executablePath, args: chromium.args };
     }
     // Local development: the Chrome or Edge that is already installed.
     const found = [

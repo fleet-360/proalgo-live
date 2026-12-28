@@ -147,11 +147,18 @@ function Line({ value, set, unit, wide = false, placeholder }: { value: string; 
   );
 }
 
+/** Drawn, not a "✓" character: it looks the same whatever fonts the computer (or the PDF server) has. */
+const Tick = () => (
+  <svg viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M2 6.5 4.8 9.3 10 3" />
+  </svg>
+);
+
 function Box({ on, label, toggle }: { on: boolean; label: string; toggle?: () => void }) {
   const inner = (
     <>
       <span className={`fdoc-box ${on ? "on" : ""}`} aria-hidden>
-        {on ? "✓" : ""}
+        {on && <Tick />}
       </span>
       <span>{label}</span>
     </>
@@ -282,11 +289,11 @@ function Table({ field, a, set }: { field: FormField; a: Answer; set?: (p: Parti
                               aria-label={`${field.rows[r] ?? `שורה ${r + 1}`}: ${o}`}
                               onClick={() => put(r, ci, on ? "" : o)}
                             >
-                              {on ? "✓" : ""}
+                              {on && <Tick />}
                             </button>
                           ) : (
                             <span className={`fdoc-box ${on ? "on" : ""}`} aria-label={on ? o : undefined}>
-                              {on ? "✓" : ""}
+                              {on && <Tick />}
                             </span>
                           )}
                         </td>
